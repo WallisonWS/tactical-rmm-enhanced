@@ -749,7 +749,7 @@ export async function controlAgentMeshPause(
   keepalive = false,
   note?: string,
 ): Promise<MeshPauseControlResponse> {
-  const payload: Record<string, any> = {
+  const payload: Record<string, unknown> = {
     action,
     fire_and_forget: keepalive,
   };
