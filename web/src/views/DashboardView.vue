@@ -535,7 +535,7 @@
                 dense
                 outlined
                 clearable
-                @clear="clearFilter"
+                @clear="search = ''"
                 class="q-pr-xs"
               >
                 <template v-slot:prepend>
@@ -951,7 +951,7 @@
                   :color="$q.dark.isActive ? 'grey-4' : 'grey-7'"
                   icon="close"
                   label="Ver Todos"
-                  @click="setQuickFilter('is:meshdisabled')"
+                  @click="clearFilter"
                 />
               </div>
             </div>
@@ -960,7 +960,7 @@
               <AgentTable
                 :agents="filteredAgents"
                 :columns="localizedColumns"
-                :search="search"
+                :search="effectiveSearch"
                 :visibleColumns="visibleColumns"
               />
             </div>
@@ -1246,13 +1246,6 @@ export default {
     };
   },
   watch: {
-    search(newVal) {
-      if (newVal === "" || newVal === null) {
-        this.resetFilterStateOnly();
-      } else {
-        this.syncFiltersFromSearch(newVal);
-      }
-    },
     selectedTree() {
       if (this.clearSearchWhenSwitching) this.clearFilter();
     },
@@ -1263,11 +1256,7 @@ export default {
   methods: {
     t,
     hasToken(token) {
-      const tokens = String(this.search || "")
-        .toLowerCase()
-        .trim()
-        .split(/\s+/);
-      return tokens.includes(token.toLowerCase());
+      return this.activeFilterTokens.includes(String(token || "").toLowerCase());
     },
     resetFilterStateOnly() {
       this.filterTextLength = 0;
@@ -1282,11 +1271,14 @@ export default {
       this.filterAdStatus = "all";
     },
     syncFiltersFromSearch(val) {
-      const tokens = String(val || "")
-        .toLowerCase()
+      const rawParts = String(val || "")
         .trim()
         .split(/\s+/)
         .filter(Boolean);
+      const tokens = rawParts.filter((p) => p.toLowerCase().startsWith("is:")).map((p) => p.toLowerCase());
+      const plainWords = rawParts.filter((p) => !p.toLowerCase().startsWith("is:"));
+
+      if (tokens.length === 0) return;
 
       this.filterChecksFailing = tokens.includes("is:checksfailing");
       this.filterPatchesPending = tokens.includes("is:patchespending");
@@ -1310,6 +1302,8 @@ export default {
       if (tokens.includes("is:outsidead")) this.filterAdStatus = "outsidead";
       else if (tokens.includes("is:inad")) this.filterAdStatus = "inad";
       else this.filterAdStatus = "all";
+
+      this.search = plainWords.join(" ");
     },
     async loadMeshCategoryNote() {
       try {
@@ -1383,30 +1377,30 @@ export default {
       this.$store.commit("SET_SPLITTER", this.innerModel);
     },
     setQuickFilter(token) {
-      const availTokens = ["is:online", "is:offline", "is:overdue", "is:disconnected", "is:expired"];
-      const platTokens = ["is:windows", "is:linux", "is:darwin"];
-      const adTokens = ["is:outsidead", "is:inad"];
-      const rawTokens = String(this.search || "").trim().split(/\s+/).filter(Boolean);
-      const lowToken = token.toLowerCase();
-      const exists = rawTokens.some((tItem) => tItem.toLowerCase() === lowToken);
+      const lowToken = String(token || "").toLowerCase();
+      const wasOnlyActive =
+        this.activeFilterTokens.length === 1 && this.activeFilterTokens[0] === lowToken;
 
-      let nextTokens;
-      if (exists) {
-        nextTokens = rawTokens.filter((tItem) => tItem.toLowerCase() !== lowToken);
-      } else {
-        nextTokens = rawTokens.filter((tItem) => {
-          const low = tItem.toLowerCase();
-          if (availTokens.includes(lowToken) && availTokens.includes(low)) return false;
-          if (platTokens.includes(lowToken) && platTokens.includes(low)) return false;
-          if (adTokens.includes(lowToken) && adTokens.includes(low)) return false;
-          return true;
-        });
-        nextTokens.push(token);
-      }
+      // Switch cleanly between category pills without stacking conflicting categories or polluting search input
+      this.resetFilterStateOnly();
+      if (wasOnlyActive) return;
 
-      const nextStr = nextTokens.join(" ");
-      this.search = nextStr ? `${nextStr} ` : "";
-      this.filterTextLength = this.search.length;
+      if (lowToken === "is:online") this.filterAvailability = "online";
+      else if (lowToken === "is:offline") this.filterAvailability = "offline";
+      else if (lowToken === "is:overdue") this.filterAvailability = "overdue";
+      else if (lowToken === "is:disconnected") this.filterAvailability = "disconnected";
+      else if (lowToken === "is:expired") this.filterAvailability = "offline_30days";
+      else if (lowToken === "is:meshdisabled") this.filterMeshDisabled = true;
+      else if (lowToken === "is:checksfailing") this.filterChecksFailing = true;
+      else if (lowToken === "is:patchespending") this.filterPatchesPending = true;
+      else if (lowToken === "is:actionspending") this.filterActionsPending = true;
+      else if (lowToken === "is:rebootneeded") this.filterRebootNeeded = true;
+      else if (lowToken === "is:maintenance") this.filterMaintenance = true;
+      else if (lowToken === "is:outsidead") this.filterAdStatus = "outsidead";
+      else if (lowToken === "is:inad") this.filterAdStatus = "inad";
+      else if (lowToken === "is:windows") this.filterPlatform = "windows";
+      else if (lowToken === "is:linux") this.filterPlatform = "linux";
+      else if (lowToken === "is:darwin") this.filterPlatform = "darwin";
     },
     getTree() {
       this.$store.dispatch("loadTree");
@@ -1543,33 +1537,8 @@ export default {
       this.search = "";
     },
     applyFilter() {
-      // Preserve any plain-text search words user typed while rebuilding is:* tokens
-      const freeWords = String(this.search || "")
-        .trim()
-        .split(/\s+/)
-        .filter((w) => w && !w.toLowerCase().startsWith("is:"));
-
-      const tokens = [];
-
-      if (this.filterChecksFailing) tokens.push("is:checksfailing");
-      if (this.filterPatchesPending) tokens.push("is:patchespending");
-      if (this.filterActionsPending) tokens.push("is:actionspending");
-      if (this.filterRebootNeeded) tokens.push("is:rebootneeded");
-      if (this.filterMaintenance) tokens.push("is:maintenance");
-      if (this.filterMeshDisabled) tokens.push("is:meshdisabled");
-
-      if (this.filterAvailability === "online") tokens.push("is:online");
-      else if (this.filterAvailability === "disconnected") tokens.push("is:disconnected");
-      else if (this.filterAvailability === "offline") tokens.push("is:offline");
-      else if (this.filterAvailability === "overdue") tokens.push("is:overdue");
-      else if (this.filterAvailability === "offline_30days") tokens.push("is:expired");
-
-      if (this.filterPlatform !== "all") tokens.push(`is:${this.filterPlatform}`);
-      if (this.filterAdStatus !== "all") tokens.push(`is:${this.filterAdStatus}`);
-
-      const combined = [...tokens, ...freeWords].join(" ").trim();
-      this.search = combined ? `${combined} ` : "";
-      this.filterTextLength = this.search.length;
+      // Filter controls bind reactively to activeFilterTokens / effectiveSearch without cluttering the search input
+      this.filterTextLength = this.effectiveSearch.length;
     },
     getURLActions() {
       this.$axios.get("/core/urlaction/").then((r) => {
@@ -1764,8 +1733,31 @@ export default {
     meshTempCount() {
       return this.filteredStats.meshTemp;
     },
+    activeFilterTokens() {
+      const tokens = [];
+      if (this.filterChecksFailing) tokens.push("is:checksfailing");
+      if (this.filterPatchesPending) tokens.push("is:patchespending");
+      if (this.filterActionsPending) tokens.push("is:actionspending");
+      if (this.filterRebootNeeded) tokens.push("is:rebootneeded");
+      if (this.filterMaintenance) tokens.push("is:maintenance");
+      if (this.filterMeshDisabled) tokens.push("is:meshdisabled");
+
+      if (this.filterAvailability === "online") tokens.push("is:online");
+      else if (this.filterAvailability === "disconnected") tokens.push("is:disconnected");
+      else if (this.filterAvailability === "offline") tokens.push("is:offline");
+      else if (this.filterAvailability === "overdue") tokens.push("is:overdue");
+      else if (this.filterAvailability === "offline_30days") tokens.push("is:expired");
+
+      if (this.filterPlatform !== "all") tokens.push(`is:${this.filterPlatform}`);
+      if (this.filterAdStatus !== "all") tokens.push(`is:${this.filterAdStatus}`);
+      return tokens;
+    },
+    effectiveSearch() {
+      const freeText = String(this.search || "").trim();
+      return [...this.activeFilterTokens, ...(freeText ? [freeText] : [])].join(" ").trim();
+    },
     hasAnyTokenFilter() {
-      return String(this.search || "").trim().length > 0;
+      return this.activeFilterTokens.length > 0;
     },
     activeFilterCount() {
       let c = 0;
@@ -1800,6 +1792,9 @@ export default {
     },
   },
   mounted() {
+    if (this.search) {
+      this.syncFiltersFromSearch(this.search);
+    }
     this.getTree();
     this.loadMeshCategoryNote();
     if (Object.keys(fleetDomainMap.value || {}).length === 0) {
