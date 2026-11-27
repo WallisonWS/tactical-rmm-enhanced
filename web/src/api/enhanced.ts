@@ -717,7 +717,21 @@ export async function runFleetBulkCLI(payload: {
   return data;
 }
 
-export async function pauseAgentMeshForBanking(agentId: string, keepalive = false): Promise<string> {
+export type MeshPauseAction = "pause_mesh_temp" | "pause_mesh_permanent" | "resume_mesh";
+
+export interface MeshPauseControlResponse {
+  message: string;
+  mode: string;
+  service_status?: string;
+  start_mode?: string;
+  processes?: number | null;
+}
+
+export async function controlAgentMeshPause(
+  agentId: string,
+  action: MeshPauseAction,
+  keepalive = false,
+): Promise<MeshPauseControlResponse> {
   if (keepalive && typeof fetch !== "undefined") {
     const token = useAuthStore().token;
     const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -725,15 +739,43 @@ export async function pauseAgentMeshForBanking(agentId: string, keepalive = fals
     await fetch(`${getBaseUrl()}/agents/${agentId}/meshcentral/`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ action: "stop_mesh" }),
+      body: JSON.stringify({ action, fire_and_forget: true }),
       keepalive: true,
       credentials: "include",
     });
-    return "Modo Banco ativado";
+    return {
+      message: action === "pause_mesh_permanent" ? "Pausa Permanente de Mesh ativada" : "Modo Banco ativado",
+      mode: action === "pause_mesh_permanent" ? "permanent" : action === "resume_mesh" ? "active" : "temporary",
+    };
   }
 
-  const { data } = await axios.post(`/agents/${agentId}/meshcentral/`, { action: "stop_mesh" });
-  return typeof data === "string" ? data : "Modo Banco ativado com sucesso.";
+  const { data } = await axios.post(`/agents/${agentId}/meshcentral/`, {
+    action,
+    fire_and_forget: false,
+  });
+  if (typeof data === "string") {
+    return { message: data, mode: action };
+  }
+  return {
+    message: data?.message || "Ação no Mesh Agent concluída com sucesso.",
+    mode: data?.mode || action,
+    service_status: data?.service_status,
+    start_mode: data?.start_mode,
+    processes: data?.processes,
+  };
+}
+
+export async function pauseAgentMeshForBanking(
+  agentId: string,
+  keepalive = false,
+  permanent = false,
+): Promise<string> {
+  const res = await controlAgentMeshPause(
+    agentId,
+    permanent ? "pause_mesh_permanent" : "pause_mesh_temp",
+    keepalive,
+  );
+  return res.message;
 }
 
 export interface ADDirectoryComputer {

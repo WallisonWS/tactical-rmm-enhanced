@@ -13,9 +13,15 @@
       />
       <q-badge
         v-if="meshConnected !== null"
-        :color="meshConnected ? 'teal-7' : 'warning'"
+        :color="meshPauseMode === 'permanent' && !meshConnected ? 'deep-orange-7' : meshConnected ? 'teal-7' : 'warning'"
         class="q-mr-sm text-caption"
-        :label="meshConnected ? 'Mesh: Conectado' : 'Mesh: Desconectado'"
+        :label="
+          meshPauseMode === 'permanent' && !meshConnected
+            ? 'Mesh: Pausa Permanente (Banco)'
+            : meshConnected
+              ? 'Mesh: Conectado'
+              : 'Mesh: Desconectado'
+        "
       />
       <q-space />
       <q-btn
@@ -46,22 +52,49 @@
       >
         <q-tooltip max-width="340px">
           <b>Modo Banco automático ao encerrar:</b><br />
-          Quando você fechar esta tela, o serviço <b>Mesh Agent</b> volta para repouso (Sob Demanda) para não ativar bloqueios de bancos (Warsaw / Topaz / GBPlugin). O agente <b>Tactical RMM permanece 100% online</b> e religa o Mesh automaticamente no próximo acesso remoto.
+          Quando você fechar esta tela, o serviço <b>Mesh Agent</b> volta para repouso para não ativar bloqueios de bancos (Warsaw / Topaz / GBPlugin). O agente <b>Tactical RMM permanece 100% online</b>.
         </q-tooltip>
       </q-checkbox>
-      <q-btn
+      <q-btn-dropdown
         class="q-mr-md"
         color="teal-7"
         size="sm"
-        label="Modo Banco (Pausar Mesh)"
+        label="Modo Banco (Mesh)"
         icon="account_balance"
+        split
         @click="pauseMeshForBanking"
       >
-        <q-tooltip max-width="340px">
-          <b>O que este botão faz agora:</b><br />
-          Pausa somente o serviço de tela remota <b>Mesh Agent</b> (modo Manual / Sob Demanda) para liberar imediatamente o acesso a sites bancários (Warsaw / Topaz) sem desligar o monitoramento, alertas ou scripts do <b>Tactical RMM</b>.
-        </q-tooltip>
-      </q-btn>
+        <q-list dense dark style="min-width: 265px; background: #0f172a">
+          <q-item clickable v-close-popup @click="pauseMeshForBanking">
+            <q-item-section avatar>
+              <q-icon name="pause_circle_outline" color="amber-5" />
+            </q-item-section>
+            <q-item-section>
+              <q-item-label>Pausar Mesh Temporariamente</q-item-label>
+              <q-item-label caption class="text-grey-4">Manual • religa no Controle Remoto</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="pauseMeshPermanent">
+            <q-item-section avatar>
+              <q-icon name="account_balance" color="red-4" />
+            </q-item-section>
+            <q-item-section>
+              <q-item-label>Pausar Mesh Permanentemente</q-item-label>
+              <q-item-label caption class="text-grey-4">Disabled • Financeiro (não volta ao reiniciar)</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-separator dark />
+          <q-item clickable v-close-popup @click="resumeMeshContinuous">
+            <q-item-section avatar>
+              <q-icon name="play_circle_outline" color="positive" />
+            </q-item-section>
+            <q-item-section>
+              <q-item-label>Reativar Mesh (Modo Contínuo)</q-item-label>
+              <q-item-label caption class="text-grey-4">Remove pausa e volta Automático</q-item-label>
+            </q-item-section>
+          </q-item>
+        </q-list>
+      </q-btn-dropdown>
       <q-btn
         :color="dash_negative_color"
         size="sm"
@@ -86,19 +119,21 @@
         style="background: #111827; color: #f8fafc"
       >
         <q-icon
-          :name="natsOnline ? 'sync_problem' : 'cloud_off'"
+          :name="meshPauseMode === 'permanent' ? 'account_balance' : natsOnline ? 'sync_problem' : 'cloud_off'"
           size="56px"
-          :color="natsOnline ? 'warning' : 'negative'"
+          :color="meshPauseMode === 'permanent' ? 'deep-orange-5' : natsOnline ? 'warning' : 'negative'"
           class="q-mb-md"
         />
         <div class="text-h6 q-mb-sm">
           {{
-            natsOnline
-              ? "Agente Tactical Online — Mesh Agent ainda não conectado"
-              : "Computador inacessível via NATS neste momento"
+            meshPauseMode === "permanent"
+              ? "Mesh em Pausa Permanente (Modo Banco Fixo)"
+              : natsOnline
+                ? "Agente Tactical Online — Mesh Agent ainda não conectado"
+                : "Computador inacessível via NATS neste momento"
           }}
         </div>
-        <div class="text-body2 text-grey-4 q-mb-md" style="max-width: 620px; line-height: 1.5">
+        <div class="text-body2 text-grey-4 q-mb-md" style="max-width: 640px; line-height: 1.5">
           {{
             diagnosticReason ||
             "Não foi possível estabelecer a sessão MeshCentral automaticamente para este computador."
@@ -109,13 +144,31 @@
         </div>
         <div class="row q-gutter-sm justify-center">
           <q-btn
+            v-if="meshPauseMode === 'permanent'"
+            color="amber-8"
+            icon="bolt"
+            label="Acordar Mesh Só Agora (Re-desativa ao Sair)"
+            no-caps
+            @click="wakeTemporarilyFromPermanent"
+          />
+          <q-btn
+            v-if="meshPauseMode === 'permanent'"
+            color="positive"
+            icon="play_circle_outline"
+            label="Reativar Mesh (Modo Contínuo)"
+            no-caps
+            @click="resumeMeshContinuous"
+          />
+          <q-btn
+            v-else
             color="primary"
             icon="refresh"
             label="Testar e Reconectar"
             no-caps
-            @click="getMeshURLs"
+            @click="getMeshURLs()"
           />
           <q-btn
+            v-if="meshPauseMode !== 'permanent'"
             color="negative"
             icon="fas fa-first-aid"
             label="Recuperar / Reinstalar Mesh"
@@ -132,7 +185,7 @@
             @click="connectNativeRDP"
           />
           <q-btn
-            v-if="control"
+            v-if="control && meshPauseMode !== 'permanent'"
             flat
             color="grey-4"
             label="Abrir Iframe Mesh assim mesmo"
@@ -158,6 +211,7 @@ import {
   manageAgentRDP,
   downloadNativeRDPFile,
   pauseAgentMeshForBanking,
+  controlAgentMeshPause,
   resolveFirstReachableHost,
 } from "@/api/enhanced";
 import { syncDarkModeWithSavedPalette } from "@/utils/themePalettes";
@@ -179,8 +233,9 @@ export default {
 
     const isWorkstation = ref(false);
     // Default OFF so regular workstations keep Mesh continuously connected (avoids StopPending / cold-wake latency);
-    // users can still opt-in per banking workstation or click "Modo Banco (Pausar Mesh)" on demand.
+    // users can still opt-in per banking workstation or click "Modo Banco (Mesh)" on demand.
     const autoPauseOnExit = ref(readSavedAutoPause());
+    const returnToPermanentOnExit = ref(false);
     let didPauseOnExit = false;
 
     watch(autoPauseOnExit, (val) => {
@@ -199,9 +254,14 @@ export default {
 
     function handlePageHide() {
       if (didPauseOnExit) return;
+      if (returnToPermanentOnExit.value) {
+        didPauseOnExit = true;
+        pauseAgentMeshForBanking(String(params.agent_id), true, true).catch(() => {});
+        return;
+      }
       if (isWorkstation.value && autoPauseOnExit.value) {
         didPauseOnExit = true;
-        pauseAgentMeshForBanking(String(params.agent_id), true).catch(() => {});
+        pauseAgentMeshForBanking(String(params.agent_id), true, false).catch(() => {});
       }
     }
 
@@ -238,6 +298,7 @@ export default {
     const natsOnline = ref(null);
     const meshConnected = ref(null);
     const meshServiceStatus = ref("");
+    const meshPauseMode = ref("");
     const diagnosticReason = ref("");
     const loadingConn = ref(true);
     const forceShowIframe = ref(false);
@@ -260,13 +321,21 @@ export default {
       store.dispatch("getDashInfo", false);
     };
 
-    async function getMeshURLs() {
+    async function getMeshURLs(options = {}) {
+      const forceWake = Boolean(options && options.forceWake);
       didPauseOnExit = false;
       loadingConn.value = true;
       forceShowIframe.value = false;
-      $q.loading.show({ message: "Verificando NATS e conectando ao Mesh Agent..." });
+      $q.loading.show({
+        message: forceWake
+          ? "Acordando Mesh temporariamente (será re-desativado ao fechar)..."
+          : "Verificando NATS e conectando ao Mesh Agent...",
+      });
       try {
-        const data = await fetchAgentMeshCentralURLs(params.agent_id);
+        const data = await fetchAgentMeshCentralURLs(
+          params.agent_id,
+          forceWake ? { force_wake: 1 } : {},
+        );
         if (!data) {
           diagnosticReason.value = "Falha ao consultar o servidor Tactical RMM / MeshCentral.";
           meshConnected.value = false;
@@ -280,7 +349,12 @@ export default {
         natsOnline.value = typeof data.nats_online === "boolean" ? data.nats_online : null;
         meshConnected.value = typeof data.mesh_connected === "boolean" ? data.mesh_connected : null;
         meshServiceStatus.value = data.mesh_service_status || "";
+        meshPauseMode.value = data.mesh_pause_mode || "";
         diagnosticReason.value = data.diagnostic_reason || "";
+        if (forceWake && data.mesh_pause_mode === "permanent") {
+          returnToPermanentOnExit.value = true;
+          autoPauseOnExit.value = true;
+        }
         iframeKey.value += 1;
 
         useMeta({
@@ -288,7 +362,14 @@ export default {
         });
 
         // If NATS is reachable but Mesh binary/registration is broken/missing, attempt 1 auto-repair seamlessly
-        if (data.nats_online && data.mesh_connected === false && data.needs_recovery && !autoRepairTried) {
+        // (never auto-repair when intentionally in permanent banking pause)
+        if (
+          data.nats_online &&
+          data.mesh_connected === false &&
+          data.needs_recovery &&
+          data.mesh_pause_mode !== "permanent" &&
+          !autoRepairTried
+        ) {
           autoRepairTried = true;
           $q.loading.show({ message: "Mesh Agent dessincronizado — executando reparo automático..." });
           try {
@@ -404,21 +485,63 @@ export default {
     }
 
     async function pauseMeshForBanking() {
-      $q.loading.show({ message: "Ativando Modo Compatibilidade Bancária (Mesh Sob Demanda)..." });
+      $q.loading.show({ message: "Pausando Mesh temporariamente (Modo Banco)..." });
       try {
-        const msg = await pauseAgentMeshForBanking(String(params.agent_id), false);
+        const res = await controlAgentMeshPause(String(params.agent_id), "pause_mesh_temp", false);
         didPauseOnExit = true;
+        returnToPermanentOnExit.value = false;
+        meshPauseMode.value = "temporary";
         meshConnected.value = false;
-        diagnosticReason.value = "Mesh Agent pausado em Modo Banco (Sob Demanda). Clique em 'Testar e Reconectar' quando desejar reassumir a tela.";
-        notifySuccess(
-          msg ||
-            "Modo Compatibilidade Bancária ativado! O funcionário já pode acessar os bancos normalmente e o monitoramento Tactical continua Online.",
-        );
+        meshServiceStatus.value = res.service_status || "Stopped";
+        diagnosticReason.value =
+          "Mesh Agent pausado temporariamente em Modo Banco (Manual). Clique em 'Testar e Reconectar' quando desejar reassumir a tela.";
+        notifySuccess(res.message);
       } catch (e) {
-        notifyError("Falha ao ativar Modo Compatibilidade Bancária.");
+        notifyError(e?.response?.data || "Falha ao pausar Mesh temporariamente.");
       } finally {
         $q.loading.hide();
       }
+    }
+
+    async function pauseMeshPermanent() {
+      $q.loading.show({ message: "Pausando Mesh permanentemente (Disabled / Modo Banco)..." });
+      try {
+        const res = await controlAgentMeshPause(String(params.agent_id), "pause_mesh_permanent", false);
+        didPauseOnExit = true;
+        returnToPermanentOnExit.value = false;
+        meshPauseMode.value = "permanent";
+        meshConnected.value = false;
+        meshServiceStatus.value = "Disabled (Pausa Permanente - Modo Banco)";
+        diagnosticReason.value =
+          "Mesh Agent pausado PERMANENTEMENTE neste computador (Disabled). Não voltará ao reiniciar nem ao abrir Controle Remoto até clicar em 'Reativar Mesh'.";
+        notifySuccess(res.message);
+      } catch (e) {
+        notifyError(e?.response?.data || "Falha ao pausar Mesh permanentemente.");
+      } finally {
+        $q.loading.hide();
+      }
+    }
+
+    async function resumeMeshContinuous() {
+      $q.loading.show({ message: "Reativando Mesh Agent em modo contínuo (Automático)..." });
+      try {
+        const res = await controlAgentMeshPause(String(params.agent_id), "resume_mesh", false);
+        returnToPermanentOnExit.value = false;
+        autoPauseOnExit.value = false;
+        meshPauseMode.value = "active";
+        notifySuccess(res.message);
+        await getMeshURLs();
+      } catch (e) {
+        notifyError(e?.response?.data || "Falha ao reativar Mesh Agent.");
+      } finally {
+        $q.loading.hide();
+      }
+    }
+
+    async function wakeTemporarilyFromPermanent() {
+      returnToPermanentOnExit.value = true;
+      autoPauseOnExit.value = true;
+      await getMeshURLs({ forceWake: true });
     }
 
     return {
@@ -433,6 +556,7 @@ export default {
       natsOnline,
       meshConnected,
       meshServiceStatus,
+      meshPauseMode,
       diagnosticReason,
       loadingConn,
       forceShowIframe,
@@ -445,6 +569,9 @@ export default {
       restartMeshService,
       connectNativeRDP,
       pauseMeshForBanking,
+      pauseMeshPermanent,
+      resumeMeshContinuous,
+      wakeTemporarilyFromPermanent,
     };
   },
 };

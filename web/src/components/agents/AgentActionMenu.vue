@@ -72,6 +72,75 @@
           <q-item-section>{{ t("menu.remoteBg") }}</q-item-section>
         </q-item>
 
+        <q-item
+          clickable
+          v-ripple
+          v-close-popup
+          class="trmm-am-item"
+          @click="quickPauseMeshTemp(agent)"
+        >
+          <q-item-section side>
+            <div class="trmm-am-icon trmm-am-icon--amber">
+              <q-icon size="15px" name="pause_circle_outline" />
+            </div>
+          </q-item-section>
+          <q-item-section>
+            <q-item-label class="text-weight-medium">Pausar Mesh Temporariamente</q-item-label>
+            <q-item-label caption class="text-grey-5" style="font-size: 10.5px">
+              Modo Banco (Manual) • religa no Controle Remoto
+            </q-item-label>
+          </q-item-section>
+          <q-tooltip max-width="310px">
+            <b>Modo Banco Temporário:</b> para o serviço <b>Mesh Agent</b> agora e encerra o processo para liberar bancos (Warsaw / Topaz). O Tactical RMM segue 100% online e o Mesh religa automaticamente no próximo Controle Remoto.
+          </q-tooltip>
+        </q-item>
+
+        <q-item
+          clickable
+          v-ripple
+          v-close-popup
+          class="trmm-am-item"
+          @click="quickPauseMeshPermanent(agent)"
+        >
+          <q-item-section side>
+            <div class="trmm-am-icon trmm-am-icon--red">
+              <q-icon size="15px" name="account_balance" />
+            </div>
+          </q-item-section>
+          <q-item-section>
+            <q-item-label class="text-weight-medium">Pausar Mesh Permanentemente</q-item-label>
+            <q-item-label caption class="text-grey-5" style="font-size: 10.5px">
+              Financeiro (Disabled) • não volta ao reiniciar
+            </q-item-label>
+          </q-item-section>
+          <q-tooltip max-width="320px">
+            <b>Modo Banco Permanente (Financeiro):</b> desativa o serviço <b>Mesh Agent</b> (Disabled) e bloqueia reabertura automática. Não volta ao reiniciar o Windows nem ao clicar por engano em Controle Remoto até você clicar em <b>Reativar Mesh</b>. Tactical RMM, Terminal e RDP seguem 100% online.
+          </q-tooltip>
+        </q-item>
+
+        <q-item
+          clickable
+          v-ripple
+          v-close-popup
+          class="trmm-am-item"
+          @click="quickResumeMesh(agent)"
+        >
+          <q-item-section side>
+            <div class="trmm-am-icon trmm-am-icon--emerald">
+              <q-icon size="15px" name="play_circle_outline" />
+            </div>
+          </q-item-section>
+          <q-item-section>
+            <q-item-label>Reativar Mesh (Modo Contínuo)</q-item-label>
+            <q-item-label caption class="text-grey-5" style="font-size: 10.5px">
+              Remove pausa e volta início Automático
+            </q-item-label>
+          </q-item-section>
+          <q-tooltip max-width="300px">
+            Remove pausa temporária ou permanente, restaura o <b>Mesh Agent</b> para início Automático e inicia o serviço imediatamente.
+          </q-tooltip>
+        </q-item>
+
         <q-item clickable v-ripple class="trmm-am-item">
           <q-item-section side>
             <div class="trmm-am-icon trmm-am-icon--sky">
@@ -454,6 +523,7 @@ import {
   resolveFirstReachableHost,
   runAgentAdminAction,
   sendAgentITSupportMessage,
+  controlAgentMeshPause,
 } from "@/api/enhanced";
 import { notifySuccess, notifyError } from "@/utils/notify";
 
@@ -875,6 +945,60 @@ export default {
       }
     }
 
+    async function quickPauseMeshTemp(agent) {
+      $q.loading.show({ message: `Pausando Mesh temporariamente em ${agent.hostname}...` });
+      try {
+        const res = await controlAgentMeshPause(agent.agent_id, "pause_mesh_temp", false);
+        notifySuccess(res.message);
+      } catch (e) {
+        notifyError(
+          e?.response?.data ||
+            `Falha ao pausar Mesh temporariamente em ${agent.hostname}. Verifique se o computador está online.`,
+        );
+      } finally {
+        $q.loading.hide();
+      }
+    }
+
+    function quickPauseMeshPermanent(agent) {
+      $q.dialog({
+        title: `Pausar Mesh Permanentemente — ${agent.hostname}`,
+        message:
+          "O serviço Mesh Agent será encerrado e colocado como DESATIVADO (Disabled) para evitar bloqueios em bancos (Warsaw / Topaz). Ele não voltará ao reiniciar nem ao abrir Controle Remoto até você clicar em 'Reativar Mesh'. O monitoramento Tactical RMM, Segundo Plano e RDP continuam 100% online. Deseja continuar?",
+        cancel: { label: "Cancelar", flat: true },
+        ok: { label: "Pausar Permanentemente", color: "negative", unelevated: true },
+        persistent: true,
+      }).onOk(async () => {
+        $q.loading.show({ message: `Desativando Mesh permanentemente em ${agent.hostname}...` });
+        try {
+          const res = await controlAgentMeshPause(agent.agent_id, "pause_mesh_permanent", false);
+          notifySuccess(res.message);
+        } catch (e) {
+          notifyError(
+            e?.response?.data ||
+              `Falha ao pausar Mesh permanentemente em ${agent.hostname}. Verifique se o computador está online.`,
+          );
+        } finally {
+          $q.loading.hide();
+        }
+      });
+    }
+
+    async function quickResumeMesh(agent) {
+      $q.loading.show({ message: `Reativando Mesh em modo contínuo em ${agent.hostname}...` });
+      try {
+        const res = await controlAgentMeshPause(agent.agent_id, "resume_mesh", false);
+        notifySuccess(res.message);
+      } catch (e) {
+        notifyError(
+          e?.response?.data ||
+            `Falha ao reativar Mesh em ${agent.hostname}. Verifique se o computador está online.`,
+        );
+      } finally {
+        $q.loading.hide();
+      }
+    }
+
     function quickSendUserNotice(agent) {
       $q.dialog({
         title: `Aviso de Suporte TI — ${agent.hostname}`,
@@ -930,6 +1054,9 @@ export default {
       quickEnableRDP,
       quickDownloadRDP,
       quickAdminAction,
+      quickPauseMeshTemp,
+      quickPauseMeshPermanent,
+      quickResumeMesh,
       quickSendUserNotice,
       t,
     };

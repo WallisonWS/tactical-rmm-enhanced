@@ -25,9 +25,18 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from agents.utils import (
+    DARWIN_MESH_PERMANENT_PAUSE_CMD,
+    DARWIN_MESH_RESUME_CMD,
+    DARWIN_MESH_TEMP_PAUSE_CMD,
+    LINUX_MESH_PERMANENT_PAUSE_CMD,
+    LINUX_MESH_RESUME_CMD,
+    LINUX_MESH_TEMP_PAUSE_CMD,
     WINDOWS_MESH_BANKING_PAUSE_CMD,
+    WINDOWS_MESH_PERMANENT_PAUSE_CMD,
+    WINDOWS_MESH_RESUME_CMD,
     ensure_agent_mesh_connection,
     get_agent_url,
+    parse_mesh_pause_output,
 )
 from core.models import CoreSettings
 from core.permissions import RunServerScriptPerms
@@ -556,12 +565,14 @@ class AgentMeshCentral(APIView):
         )
         core = get_core_settings()
         wake = str(request.query_params.get("wake", "1")).lower() not in ("0", "false")
+        force_wake = str(request.query_params.get("force_wake", "0")).lower() in ("1", "true")
         conn_info = ensure_agent_mesh_connection(
             agent,
             request.user,
             core,
             wake_if_needed=wake,
             wait_for_mesh=wake,
+            force_wake=force_wake,
         )
 
         user = (
@@ -598,6 +609,7 @@ class AgentMeshCentral(APIView):
             "mesh_node_found": conn_info["mesh_node_found"],
             "mesh_connected": conn_info["mesh_connected"],
             "mesh_service_status": conn_info["mesh_service_status"],
+            "mesh_pause_mode": conn_info.get("mesh_pause_mode", ""),
             "needs_recovery": conn_info["needs_recovery"],
             "diagnostic_reason": conn_info["diagnostic_reason"],
             "mesh_node_id": agent.mesh_node_id or "",
@@ -608,20 +620,49 @@ class AgentMeshCentral(APIView):
         }
         return Response(ret)
 
-    # start mesh recovery or pause mesh for banking compatibility
+    # start mesh recovery, temporary/permanent banking pause, or resume mesh
     def post(self, request, agent_id):
         agent = get_object_or_404(Agent, agent_id=agent_id)
-        if request.data.get("action") == "stop_mesh":
+        action = str(request.data.get("action") or "").strip().lower()
+
+        if action in ("stop_mesh", "pause_mesh_temp", "pause_mesh_permanent", "resume_mesh"):
+            fire_and_forget = bool(request.data.get("fire_and_forget", False))
+
             if agent.plat == AgentPlat.WINDOWS:
+                shell_name = "powershell"
+                if action == "pause_mesh_permanent":
+                    cmd_text = WINDOWS_MESH_PERMANENT_PAUSE_CMD
+                elif action == "resume_mesh":
+                    cmd_text = WINDOWS_MESH_RESUME_CMD
+                else:
+                    cmd_text = WINDOWS_MESH_BANKING_PAUSE_CMD
+            elif agent.plat == AgentPlat.DARWIN:
+                shell_name = "bash"
+                if action == "pause_mesh_permanent":
+                    cmd_text = DARWIN_MESH_PERMANENT_PAUSE_CMD
+                elif action == "resume_mesh":
+                    cmd_text = DARWIN_MESH_RESUME_CMD
+                else:
+                    cmd_text = DARWIN_MESH_TEMP_PAUSE_CMD
+            else:
+                shell_name = "bash"
+                if action == "pause_mesh_permanent":
+                    cmd_text = LINUX_MESH_PERMANENT_PAUSE_CMD
+                elif action == "resume_mesh":
+                    cmd_text = LINUX_MESH_RESUME_CMD
+                else:
+                    cmd_text = LINUX_MESH_TEMP_PAUSE_CMD
+
+            if fire_and_forget:
                 try:
                     asyncio.run(
                         agent.nats_cmd(
                             {
                                 "func": "rawcmd",
-                                "timeout": 12,
+                                "timeout": 14,
                                 "payload": {
-                                    "command": WINDOWS_MESH_BANKING_PAUSE_CMD,
-                                    "shell": "powershell",
+                                    "command": cmd_text,
+                                    "shell": shell_name,
                                 },
                             },
                             wait=False,
@@ -629,7 +670,123 @@ class AgentMeshCentral(APIView):
                     )
                 except Exception:
                     pass
-            return Response(f"Modo Banco ativado: Mesh Agent pausado com segurança em {agent.hostname}.")
+                mode_label = (
+                    "permanente"
+                    if action == "pause_mesh_permanent"
+                    else ("ativo" if action == "resume_mesh" else "temporário")
+                )
+                return Response(
+                    {
+                        "message": f"Comando de Modo Banco ({mode_label}) enviado para {agent.hostname}.",
+                        "mode": mode_label,
+                    }
+                )
+
+            try:
+                raw_res = asyncio.run(
+                    agent.nats_cmd(
+                        {
+                            "func": "rawcmd",
+                            "timeout": 18,
+                            "payload": {
+                                "command": cmd_text,
+                                "shell": shell_name,
+                            },
+                        },
+                        timeout=20,
+                    )
+                )
+            except Exception as exc:
+                return notify_error(f"Falha ao contatar {agent.hostname} via NATS: {exc}")
+
+            if raw_res in ("timeout", "natsdown", None):
+                return notify_error(
+                    f"Não foi possível contatar {agent.hostname} via NATS neste momento. "
+                    "Verifique se o computador está ligado e online."
+                )
+
+            parsed = parse_mesh_pause_output(raw_res)
+            svc_status = parsed["service_status"]
+            start_mode = parsed["start_mode"]
+            procs = parsed["processes"]
+            procs_txt = f" | Processos: {procs}" if procs is not None else ""
+
+            if action == "resume_mesh":
+                live_nid = parsed.get("node_id") or ""
+                if live_nid and agent.mesh_node_id != live_nid:
+                    with suppress(Exception):
+                        agent.mesh_node_id = live_nid
+                        agent.save(update_fields=["mesh_node_id"])
+                with suppress(Exception):
+                    core = get_core_settings()
+                    if core.sync_mesh_with_trmm and agent.hex_mesh_node_id != "error":
+                        from core.mesh_utils import build_mesh_display_name, poll_mesh_node_connected
+                        from core.utils import make_alpha_numeric
+                        from tacticalrmm.helpers import make_random_password
+
+                        uri = get_mesh_ws_url()
+                        poll_mesh_node_connected(
+                            uri,
+                            agent.hex_mesh_node_id,
+                            mesh_user_id=request.user.mesh_user_id,
+                            mesh_username=request.user.mesh_username,
+                            mesh_display_name=build_mesh_display_name(
+                                first_name=getattr(request.user, "first_name", ""),
+                                last_name=getattr(request.user, "last_name", ""),
+                                company_name=getattr(core, "mesh_company_name", ""),
+                            ),
+                            mesh_email=(
+                                f"{make_alpha_numeric(getattr(request.user, 'username', 'user'))}."
+                                f"{make_random_password(len=6)}@tacticalrmm-do-not-change-{make_random_password(len=5)}.local"
+                            ),
+                            sync_user=True,
+                            max_wait_s=4.0,
+                            poll_interval_s=0.75,
+                        )
+                msg = (
+                    f"Mesh Agent reativado em modo contínuo em {agent.hostname} "
+                    f"(Serviço: {svc_status} | Início: {start_mode}{procs_txt})."
+                )
+            elif action == "pause_mesh_permanent":
+                msg = (
+                    f"Mesh Agent pausado PERMANENTEMENTE em {agent.hostname} "
+                    f"(Serviço: {svc_status} | Início: {start_mode}{procs_txt}). "
+                    "Não voltará ao reiniciar nem ao abrir Controle Remoto até clicar em 'Reativar Mesh'. "
+                    "Tactical RMM e RDP seguem 100% online."
+                )
+            else:
+                msg = (
+                    f"Mesh Agent pausado TEMPORARIAMENTE em {agent.hostname} "
+                    f"(Serviço: {svc_status} | Início: {start_mode}{procs_txt}). "
+                    "Bancos liberados! Religa automaticamente no próximo Controle Remoto ou ao clicar em 'Reativar Mesh'."
+                )
+
+            with suppress(Exception):
+                AuditLog.objects.create(
+                    username=request.user.username,
+                    agent=agent.hostname,
+                    agent_id=agent.agent_id,
+                    object_type="agent",
+                    action=AuditActionType.MODIFY,
+                    message=f"{request.user.username} executou {action} em {agent.hostname} ({svc_status}/{start_mode})",
+                    debug_info={
+                        "ip": getattr(request, "_client_ip", ""),
+                        "action": action,
+                        "service_status": svc_status,
+                        "start_mode": start_mode,
+                        "processes": procs,
+                    },
+                )
+
+            return Response(
+                {
+                    "message": msg,
+                    "mode": parsed["mode"] or action,
+                    "service_status": svc_status,
+                    "start_mode": start_mode,
+                    "processes": procs,
+                }
+            )
 
         data = {"func": "recover", "payload": {"mode": "mesh"}}
         r = asyncio.run(agent.nats_cmd(data, timeout=90))

@@ -683,46 +683,64 @@ def normalize_file_browser_delete_results(raw_results) -> list:
 WINDOWS_MESH_BANKING_PAUSE_CMD = (
     "Set-Service -Name 'tacticalrmm' -StartupType Automatic -ErrorAction SilentlyContinue; "
     "Start-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue; "
-    "Set-Service -Name 'Mesh Agent' -StartupType Manual -ErrorAction SilentlyContinue; "
+    "New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null; "
+    "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Name 'MeshPauseMode' -Value 'temporary' -Force -ErrorAction SilentlyContinue; "
+    "sc.exe config 'Mesh Agent' start= demand 2>&1 | Out-Null; "
     "sc.exe stop 'Mesh Agent' 2>&1 | Out-Null; "
-    "Start-Sleep -Milliseconds 1000; "
-    "Stop-Process -Name 'MeshAgent*' -Force -ErrorAction SilentlyContinue"
+    "Start-Sleep -Milliseconds 900; "
+    "Stop-Process -Name 'MeshAgent*' -Force -ErrorAction SilentlyContinue; "
+    "Start-Sleep -Milliseconds 400; "
+    "$s = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
+    "$w = Get-CimInstance Win32_Service -Filter \"Name='Mesh Agent'\" -ErrorAction SilentlyContinue; "
+    "$p = @(Get-Process -Name 'MeshAgent*' -ErrorAction SilentlyContinue).Count; "
+    "Write-Output ('MESH_PAUSE:temporary|SVC:' + $(if ($s) { $s.Status } else { 'Missing' }) + '|START:' + $(if ($w) { $w.StartMode } else { 'Unknown' }) + '|PROCS:' + $p)"
 )
 
-_WINDOWS_MESH_WAKE_CMD = (
+WINDOWS_MESH_PERMANENT_PAUSE_CMD = (
+    "Set-Service -Name 'tacticalrmm' -StartupType Automatic -ErrorAction SilentlyContinue; "
+    "Start-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue; "
+    "New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null; "
+    "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Name 'MeshPauseMode' -Value 'permanent' -Force -ErrorAction SilentlyContinue; "
+    "sc.exe failure 'Mesh Agent' reset= 0 actions= '' 2>&1 | Out-Null; "
+    "sc.exe config 'Mesh Agent' start= disabled 2>&1 | Out-Null; "
+    "sc.exe stop 'Mesh Agent' 2>&1 | Out-Null; "
+    "Start-Sleep -Milliseconds 900; "
+    "Stop-Process -Name 'MeshAgent*' -Force -ErrorAction SilentlyContinue; "
+    "Start-Sleep -Milliseconds 400; "
+    "$s = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
+    "$w = Get-CimInstance Win32_Service -Filter \"Name='Mesh Agent'\" -ErrorAction SilentlyContinue; "
+    "$p = @(Get-Process -Name 'MeshAgent*' -ErrorAction SilentlyContinue).Count; "
+    "Write-Output ('MESH_PAUSE:permanent|SVC:' + $(if ($s) { $s.Status } else { 'Missing' }) + '|START:' + $(if ($w) { $w.StartMode } else { 'Unknown' }) + '|PROCS:' + $p)"
+)
+
+WINDOWS_MESH_RESUME_CMD = (
+    "Set-Service -Name 'tacticalrmm' -StartupType Automatic -ErrorAction SilentlyContinue; "
+    "Start-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue; "
+    "New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null; "
+    "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Name 'MeshPauseMode' -Value 'active' -Force -ErrorAction SilentlyContinue; "
+    "sc.exe failure 'Mesh Agent' reset= 86400 actions= restart/5000/restart/10000/restart/30000 2>&1 | Out-Null; "
+    "sc.exe config 'Mesh Agent' start= auto 2>&1 | Out-Null; "
     "$svc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
-    "if ($svc) { "
+    "if ($svc -and $svc.Status -ne 'Running') { "
     "  $wmiSvc = Get-CimInstance Win32_Service -Filter \"Name='Mesh Agent'\" -ErrorAction SilentlyContinue; "
-    "  if ($wmiSvc -and $wmiSvc.StartMode -eq 'Disabled') { "
-    "    $ptype = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).ProductType; "
-    "    $stype = if ($ptype -eq 1) { 'Manual' } else { 'Automatic' }; "
-    "    Set-Service -Name 'Mesh Agent' -StartupType $stype -ErrorAction SilentlyContinue "
-    "  }; "
-    "  if ($svc.Status -ne 'Running') { "
-    "    if ($svc.Status -eq 'StopPending' -or $svc.Status -eq 'PausePending' -or $svc.Status -eq 'StartPending') { "
-    "      if ($wmiSvc -and $wmiSvc.ProcessId -gt 0) { Stop-Process -Id $wmiSvc.ProcessId -Force -ErrorAction SilentlyContinue }; "
-    "      Stop-Process -Name 'MeshAgent*' -Force -ErrorAction SilentlyContinue; "
-    "      for ($i = 0; $i -lt 8; $i++) { "
-    "        Start-Sleep -Milliseconds 400; "
-    "        $svc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
-    "        if (-not $svc -or $svc.Status -eq 'Stopped') { break } "
-    "      } "
-    "    }; "
-    "    Start-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
-    "    for ($i = 0; $i -lt 6; $i++) { "
+    "  if ($svc.Status -eq 'StopPending' -or $svc.Status -eq 'PausePending' -or $svc.Status -eq 'StartPending') { "
+    "    if ($wmiSvc -and $wmiSvc.ProcessId -gt 0) { Stop-Process -Id $wmiSvc.ProcessId -Force -ErrorAction SilentlyContinue }; "
+    "    Stop-Process -Name 'MeshAgent*' -Force -ErrorAction SilentlyContinue; "
+    "    for ($i = 0; $i -lt 8; $i++) { "
+    "      Start-Sleep -Milliseconds 350; "
     "      $svc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
-    "      if (-not $svc -or $svc.Status -eq 'Running') { break }; "
-    "      Start-Sleep -Milliseconds 400 "
-    "    }; "
-    "    if ($svc -and $svc.Status -ne 'Running') { "
-    "      Stop-Process -Name 'MeshAgent*' -Force -ErrorAction SilentlyContinue; "
-    "      Start-Sleep -Milliseconds 900; "
-    "      Start-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
-    "      Start-Sleep -Milliseconds 700; "
-    "      $svc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue "
+    "      if (-not $svc -or $svc.Status -eq 'Stopped') { break } "
     "    } "
+    "  }; "
+    "  Start-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
+    "  for ($i = 0; $i -lt 8; $i++) { "
+    "    $svc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
+    "    if (-not $svc -or $svc.Status -eq 'Running') { break }; "
+    "    Start-Sleep -Milliseconds 350 "
     "  } "
     "}; "
+    "$w = Get-CimInstance Win32_Service -Filter \"Name='Mesh Agent'\" -ErrorAction SilentlyContinue; "
+    "$p = @(Get-Process -Name 'MeshAgent*' -ErrorAction SilentlyContinue).Count; "
     "$exe = $null; "
     "$regDir = (Get-ItemProperty 'HKLM:\\SOFTWARE\\TacticalRMM' -ErrorAction SilentlyContinue).MeshDir; "
     "$cands = @(); "
@@ -732,25 +750,179 @@ _WINDOWS_MESH_WAKE_CMD = (
     "foreach ($c in $cands) { if ($c -and (Test-Path $c)) { $exe = $c; break } }; "
     "$nid = ''; "
     "if ($exe) { $nid = ((& $exe -nodeid 2>$null) | Out-String).Trim() }; "
-    "Write-Output ('SVC:' + $(if ($svc) { $svc.Status } else { 'Missing' }) + '|BIN:' + ([bool]$exe) + '|NODEID:' + $nid)"
+    "Write-Output ('MESH_PAUSE:active|SVC:' + $(if ($svc) { $svc.Status } else { 'Missing' }) + '|START:' + $(if ($w) { $w.StartMode } else { 'Unknown' }) + '|PROCS:' + $p + '|NODEID:' + $nid)"
 )
 
-_LINUX_MESH_WAKE_CMD = (
+LINUX_MESH_TEMP_PAUSE_CMD = (
+    "if command -v systemctl >/dev/null 2>&1; then "
+    "  systemctl stop meshagent.service >/dev/null 2>&1 || true; "
+    "  svc=$(systemctl is-active meshagent.service 2>/dev/null || echo inactive); "
+    "else pkill -f meshagent >/dev/null 2>&1 || true; svc=stopped; fi; "
+    "procs=$(pgrep -fc meshagent 2>/dev/null || echo 0); "
+    "echo \"MESH_PAUSE:temporary|SVC:${svc}|START:Manual|PROCS:${procs}\""
+)
+
+LINUX_MESH_PERMANENT_PAUSE_CMD = (
+    "if command -v systemctl >/dev/null 2>&1; then "
+    "  systemctl stop meshagent.service >/dev/null 2>&1 || true; "
+    "  systemctl disable meshagent.service >/dev/null 2>&1 || true; "
+    "  systemctl mask meshagent.service >/dev/null 2>&1 || true; "
+    "  svc=$(systemctl is-active meshagent.service 2>/dev/null || echo masked); "
+    "else pkill -f meshagent >/dev/null 2>&1 || true; svc=disabled; fi; "
+    "procs=$(pgrep -fc meshagent 2>/dev/null || echo 0); "
+    "echo \"MESH_PAUSE:permanent|SVC:${svc}|START:Disabled|PROCS:${procs}\""
+)
+
+LINUX_MESH_RESUME_CMD = (
     "if command -v systemctl >/dev/null 2>&1; then "
     "  systemctl unmask meshagent.service >/dev/null 2>&1 || true; "
     "  systemctl enable meshagent.service >/dev/null 2>&1 || true; "
-    "  systemctl start meshagent.service >/dev/null 2>&1 || systemctl restart meshagent.service >/dev/null 2>&1 || true; "
+    "  systemctl start meshagent.service >/dev/null 2>&1 || true; "
     "  svc=$(systemctl is-active meshagent.service 2>/dev/null || echo inactive); "
     "else svc=unknown; fi; "
-    "exe=''; "
-    "for p in /usr/local/mesh_services/meshagent/meshagent /opt/tacticalmesh/meshagent; do "
-    "  if [ -x \"$p\" ]; then exe=\"$p\"; break; fi; "
-    "done; "
-    "nid=''; "
-    "if [ -n \"$exe\" ]; then nid=$(\"$exe\" -nodeid 2>/dev/null | tr -d '\\r\\n '); fi; "
-    "bin_ok=False; [ -n \"$exe\" ] && bin_ok=True; "
-    "echo \"SVC:${svc}|BIN:${bin_ok}|NODEID:${nid}\""
+    "procs=$(pgrep -fc meshagent 2>/dev/null || echo 0); "
+    "echo \"MESH_PAUSE:active|SVC:${svc}|START:Auto|PROCS:${procs}\""
 )
+
+DARWIN_MESH_TEMP_PAUSE_CMD = (
+    "launchctl stop system/meshagent >/dev/null 2>&1 || true; "
+    "pkill -fi meshagent >/dev/null 2>&1 || true; "
+    "procs=$(pgrep -fic meshagent 2>/dev/null || echo 0); "
+    "echo \"MESH_PAUSE:temporary|SVC:Stopped|START:Manual|PROCS:${procs}\""
+)
+
+DARWIN_MESH_PERMANENT_PAUSE_CMD = (
+    "launchctl disable system/meshagent >/dev/null 2>&1 || true; "
+    "launchctl bootout system/meshagent >/dev/null 2>&1 || true; "
+    "pkill -fi meshagent >/dev/null 2>&1 || true; "
+    "procs=$(pgrep -fic meshagent 2>/dev/null || echo 0); "
+    "echo \"MESH_PAUSE:permanent|SVC:Disabled|START:Disabled|PROCS:${procs}\""
+)
+
+DARWIN_MESH_RESUME_CMD = (
+    "launchctl enable system/meshagent >/dev/null 2>&1 || true; "
+    "launchctl kickstart -k system/meshagent >/dev/null 2>&1 || true; "
+    "procs=$(pgrep -fic meshagent 2>/dev/null || echo 0); "
+    "echo \"MESH_PAUSE:active|SVC:Running|START:Auto|PROCS:${procs}\""
+)
+
+
+def parse_mesh_pause_output(raw_out: object) -> dict:
+    info = {
+        "mode": "",
+        "service_status": "Unknown",
+        "start_mode": "Unknown",
+        "processes": None,
+        "node_id": "",
+    }
+    if not isinstance(raw_out, str):
+        return info
+    for line in raw_out.splitlines():
+        if "MESH_PAUSE:" in line:
+            for part in line.strip().split("|"):
+                if part.startswith("MESH_PAUSE:"):
+                    info["mode"] = part[11:].strip()
+                elif part.startswith("SVC:"):
+                    info["service_status"] = part[4:].strip() or "Unknown"
+                elif part.startswith("START:"):
+                    info["start_mode"] = part[6:].strip() or "Unknown"
+                elif part.startswith("PROCS:"):
+                    try:
+                        info["processes"] = int(part[6:].strip())
+                    except ValueError:
+                        info["processes"] = None
+                elif part.startswith("NODEID:"):
+                    nid = part[7:].strip()
+                    if nid and "not defined" not in nid.lower() and "error" not in nid.lower() and len(nid) >= 32:
+                        info["node_id"] = nid
+            break
+    return info
+
+
+def _build_windows_mesh_wake_cmd(*, force_wake: bool = False) -> str:
+    force_flag = "$true" if force_wake else "$false"
+    return (
+        f"$forceWake = {force_flag}; "
+        "$svc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
+        "$wmiSvc = Get-CimInstance Win32_Service -Filter \"Name='Mesh Agent'\" -ErrorAction SilentlyContinue; "
+        "$regPause = (Get-ItemProperty 'HKLM:\\SOFTWARE\\TacticalRMM' -ErrorAction SilentlyContinue).MeshPauseMode; "
+        "$isPermPaused = ($regPause -eq 'permanent') -or ($wmiSvc -and $wmiSvc.StartMode -eq 'Disabled'); "
+        "if ($svc -and $isPermPaused -and -not $forceWake) { "
+        "  Write-Output ('SVC:Disabled|BIN:True|NODEID:|PAUSE:permanent'); exit 0 "
+        "}; "
+        "if ($svc) { "
+        "  if ($wmiSvc -and $wmiSvc.StartMode -eq 'Disabled') { "
+        "    $ptype = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).ProductType; "
+        "    $stype = if ($ptype -eq 1) { 'Manual' } else { 'Automatic' }; "
+        "    Set-Service -Name 'Mesh Agent' -StartupType $stype -ErrorAction SilentlyContinue "
+        "  }; "
+        "  if ($svc.Status -ne 'Running') { "
+        "    if ($svc.Status -eq 'StopPending' -or $svc.Status -eq 'PausePending' -or $svc.Status -eq 'StartPending') { "
+        "      if ($wmiSvc -and $wmiSvc.ProcessId -gt 0) { Stop-Process -Id $wmiSvc.ProcessId -Force -ErrorAction SilentlyContinue }; "
+        "      Stop-Process -Name 'MeshAgent*' -Force -ErrorAction SilentlyContinue; "
+        "      for ($i = 0; $i -lt 8; $i++) { "
+        "        Start-Sleep -Milliseconds 400; "
+        "        $svc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
+        "        if (-not $svc -or $svc.Status -eq 'Stopped') { break } "
+        "      } "
+        "    }; "
+        "    Start-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
+        "    for ($i = 0; $i -lt 6; $i++) { "
+        "      $svc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
+        "      if (-not $svc -or $svc.Status -eq 'Running') { break }; "
+        "      Start-Sleep -Milliseconds 400 "
+        "    }; "
+        "    if ($svc -and $svc.Status -ne 'Running') { "
+        "      Stop-Process -Name 'MeshAgent*' -Force -ErrorAction SilentlyContinue; "
+        "      Start-Sleep -Milliseconds 900; "
+        "      Start-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue; "
+        "      Start-Sleep -Milliseconds 700; "
+        "      $svc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue "
+        "    } "
+        "  } "
+        "}; "
+        "$exe = $null; "
+        "$regDir = (Get-ItemProperty 'HKLM:\\SOFTWARE\\TacticalRMM' -ErrorAction SilentlyContinue).MeshDir; "
+        "$cands = @(); "
+        "if ($regDir) { $cands += (Join-Path $regDir 'MeshAgent.exe') }; "
+        "$cands += (Join-Path $env:ProgramFiles 'Mesh Agent\\MeshAgent.exe'); "
+        "if (${env:ProgramFiles(x86)}) { $cands += (Join-Path ${env:ProgramFiles(x86)} 'Mesh Agent\\MeshAgent.exe') }; "
+        "foreach ($c in $cands) { if ($c -and (Test-Path $c)) { $exe = $c; break } }; "
+        "$nid = ''; "
+        "if ($exe) { $nid = ((& $exe -nodeid 2>$null) | Out-String).Trim() }; "
+        "$pm = if ($isPermPaused) { 'permanent' } elseif ($regPause) { [string]$regPause } else { '' }; "
+        "Write-Output ('SVC:' + $(if ($svc) { $svc.Status } else { 'Missing' }) + '|BIN:' + ([bool]$exe) + '|NODEID:' + $nid + '|PAUSE:' + $pm)"
+    )
+
+
+_WINDOWS_MESH_WAKE_CMD = _build_windows_mesh_wake_cmd(force_wake=False)
+
+def _build_linux_mesh_wake_cmd(*, force_wake: bool = False) -> str:
+    force_val = "1" if force_wake else "0"
+    return (
+        f"force_wake={force_val}; "
+        "if command -v systemctl >/dev/null 2>&1; then "
+        "  en=$(systemctl is-enabled meshagent.service 2>/dev/null || true); "
+        "  if [ \"$en\" = \"masked\" ] && [ \"$force_wake\" != \"1\" ]; then "
+        "    echo \"SVC:Disabled|BIN:True|NODEID:|PAUSE:permanent\"; exit 0; "
+        "  fi; "
+        "  systemctl unmask meshagent.service >/dev/null 2>&1 || true; "
+        "  systemctl enable meshagent.service >/dev/null 2>&1 || true; "
+        "  systemctl start meshagent.service >/dev/null 2>&1 || systemctl restart meshagent.service >/dev/null 2>&1 || true; "
+        "  svc=$(systemctl is-active meshagent.service 2>/dev/null || echo inactive); "
+        "else svc=unknown; fi; "
+        "exe=''; "
+        "for p in /usr/local/mesh_services/meshagent/meshagent /opt/tacticalmesh/meshagent; do "
+        "  if [ -x \"$p\" ]; then exe=\"$p\"; break; fi; "
+        "done; "
+        "nid=''; "
+        "if [ -n \"$exe\" ]; then nid=$(\"$exe\" -nodeid 2>/dev/null | tr -d '\\r\\n '); fi; "
+        "bin_ok=False; [ -n \"$exe\" ] && bin_ok=True; "
+        "echo \"SVC:${svc}|BIN:${bin_ok}|NODEID:${nid}|PAUSE:\""
+    )
+
+
+_LINUX_MESH_WAKE_CMD = _build_linux_mesh_wake_cmd(force_wake=False)
 
 _DARWIN_MESH_WAKE_CMD = (
     "launchctl kickstart -k system/meshagent >/dev/null 2>&1 || true; "
@@ -762,12 +934,12 @@ _DARWIN_MESH_WAKE_CMD = (
     "if [ -n \"$exe\" ]; then nid=$(\"$exe\" -nodeid 2>/dev/null | tr -d '\\r\\n '); fi; "
     "bin_ok=False; [ -n \"$exe\" ] && bin_ok=True; "
     "if pgrep -fi meshagent >/dev/null 2>&1; then svc=Running; else svc=Stopped; fi; "
-    "echo \"SVC:${svc}|BIN:${bin_ok}|NODEID:${nid}\""
+    "echo \"SVC:${svc}|BIN:${bin_ok}|NODEID:${nid}|PAUSE:\""
 )
 
 
 def _parse_mesh_wake_output(raw_out: object) -> dict:
-    info = {"svc": "Unknown", "bin_exists": None, "node_id": ""}
+    info = {"svc": "Unknown", "bin_exists": None, "node_id": "", "pause_mode": ""}
     if not isinstance(raw_out, str):
         return info
     for line in raw_out.splitlines():
@@ -782,6 +954,8 @@ def _parse_mesh_wake_output(raw_out: object) -> dict:
                     nid = part[7:].strip()
                     if nid and "not defined" not in nid.lower() and "error" not in nid.lower() and len(nid) >= 32:
                         info["node_id"] = nid
+                elif part.startswith("PAUSE:"):
+                    info["pause_mode"] = part[6:].strip().lower()
             break
     return info
 
@@ -807,12 +981,14 @@ def ensure_agent_mesh_connection(
     *,
     wake_if_needed: bool = True,
     wait_for_mesh: bool = True,
+    force_wake: bool = False,
 ) -> dict:
     """
     Verify live connectivity between NATS, Mesh Agent on the endpoint, and MeshCentral.
-    Wakes paused/stopped Mesh services across Windows/Linux/macOS, repairs stale
-    mesh_node_id references, grants user permissions synchronously, and polls MeshCentral
-    briefly until connected so Take Control / Remote Background / WebVNC avoid blank
+    Wakes paused/stopped Mesh services across Windows/Linux/macOS (while respecting
+    permanent banking pause unless force_wake=True), repairs stale mesh_node_id
+    references, grants user permissions synchronously, and polls MeshCentral briefly
+    until connected so Take Control / Remote Background / WebVNC avoid blank
     'Desconectado' sessions.
     """
     from contextlib import suppress
@@ -836,6 +1012,7 @@ def ensure_agent_mesh_connection(
         "mesh_node_found": False,
         "mesh_connected": False,
         "mesh_service_status": "Unknown",
+        "mesh_pause_mode": "",
         "mesh_binary_exists": None,
         "mesh_node_synced": False,
         "rights_synced": False,
@@ -936,11 +1113,11 @@ def ensure_agent_mesh_connection(
     # 3. Wake Mesh service cleanly across Windows/Linux/macOS & fetch real endpoint NodeID
     if wake_if_needed:
         if agent.plat == AgentPlat.WINDOWS:
-            cmd_text, shell_name = _WINDOWS_MESH_WAKE_CMD, "powershell"
+            cmd_text, shell_name = _build_windows_mesh_wake_cmd(force_wake=force_wake), "powershell"
         elif agent.plat == AgentPlat.DARWIN:
             cmd_text, shell_name = _DARWIN_MESH_WAKE_CMD, "bash"
         else:
-            cmd_text, shell_name = _LINUX_MESH_WAKE_CMD, "bash"
+            cmd_text, shell_name = _build_linux_mesh_wake_cmd(force_wake=force_wake), "bash"
 
         wake_raw = None
         with suppress(Exception):
@@ -958,6 +1135,19 @@ def ensure_agent_mesh_connection(
         parsed = _parse_mesh_wake_output(wake_raw)
         result["mesh_service_status"] = parsed["svc"]
         result["mesh_binary_exists"] = parsed["bin_exists"]
+        result["mesh_pause_mode"] = parsed["pause_mode"]
+
+        # Respect permanent banking pause unless force_wake=True
+        if parsed["pause_mode"] == "permanent" and not force_wake:
+            result["mesh_service_status"] = "Disabled (Pausa Permanente - Modo Banco)"
+            result["needs_recovery"] = False
+            result["diagnostic_reason"] = (
+                f"O Mesh Agent está em Pausa Permanente (Modo Banco) em {agent.hostname} para evitar "
+                "bloqueios em sites bancários (Warsaw / Topaz). Ele não foi religado automaticamente. "
+                "Use 'Conectar RDP (.rdp)', 'Segundo Plano Remoto', ou clique abaixo em "
+                "'Acordar Temporariamente' ou 'Reativar Mesh (Modo Contínuo)'."
+            )
+            return result
 
         live_node_id = parsed["node_id"]
         if live_node_id and agent.mesh_node_id != live_node_id:
