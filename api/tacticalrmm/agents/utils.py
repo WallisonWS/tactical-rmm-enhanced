@@ -680,6 +680,115 @@ def normalize_file_browser_delete_results(raw_results) -> list:
     return results
 
 
+MESH_PAUSE_KV_KEY = "__mesh_pause_map"
+MESH_CATEGORY_NOTE_KEY = "__category_note__"
+
+
+def _read_raw_mesh_pause_store() -> dict:
+    import json
+    from core.models import GlobalKVStore
+
+    try:
+        row = GlobalKVStore.objects.filter(name=MESH_PAUSE_KV_KEY).first()
+        if not row or not row.value:
+            return {}
+        parsed = json.loads(row.value)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_raw_mesh_pause_store(data: dict) -> None:
+    import json
+    from django.db import transaction
+    from core.models import GlobalKVStore
+
+    payload = json.dumps(data, ensure_ascii=False)
+    with transaction.atomic():
+        obj = GlobalKVStore.objects.select_for_update().filter(name=MESH_PAUSE_KV_KEY).first()
+        if obj:
+            obj.value = payload
+            obj.save(update_fields=["value"])
+        else:
+            GlobalKVStore.objects.create(name=MESH_PAUSE_KV_KEY, value=payload)
+
+
+def get_mesh_pause_map() -> dict:
+    raw = _read_raw_mesh_pause_store()
+    return {
+        k: v
+        for k, v in raw.items()
+        if k != MESH_CATEGORY_NOTE_KEY and isinstance(v, dict) and v.get("mode") in ("temporary", "permanent")
+    }
+
+
+def get_mesh_category_note() -> dict:
+    raw = _read_raw_mesh_pause_store()
+    entry = raw.get(MESH_CATEGORY_NOTE_KEY)
+    if isinstance(entry, dict):
+        return {
+            "note": str(entry.get("note") or ""),
+            "updated_at": str(entry.get("updated_at") or ""),
+            "updated_by": str(entry.get("updated_by") or ""),
+        }
+    return {"note": "", "updated_at": "", "updated_by": ""}
+
+
+def set_mesh_category_note(*, note: str, updated_by: str = "") -> dict:
+    from django.utils import timezone as djangotime
+
+    raw = _read_raw_mesh_pause_store()
+    entry = {
+        "note": str(note or "").strip()[:600],
+        "updated_at": djangotime.now().isoformat(),
+        "updated_by": str(updated_by or ""),
+    }
+    raw[MESH_CATEGORY_NOTE_KEY] = entry
+    _write_raw_mesh_pause_store(raw)
+    return entry
+
+
+def set_agent_mesh_pause_record(
+    agent_id: str,
+    *,
+    mode: str,
+    note: Optional[str] = None,
+    updated_by: str = "",
+    service_status: str = "",
+    start_mode: str = "",
+) -> dict:
+    from django.utils import timezone as djangotime
+
+    aid = str(agent_id or "").strip()
+    if not aid:
+        return {}
+    raw = _read_raw_mesh_pause_store()
+    existing = raw.get(aid) if isinstance(raw.get(aid), dict) else {}
+    effective_mode = mode if mode in ("temporary", "permanent") else existing.get("mode", "temporary")
+    effective_note = existing.get("note", "") if note is None else str(note).strip()[:300]
+    record = {
+        "mode": effective_mode,
+        "note": effective_note,
+        "updated_at": djangotime.now().isoformat(),
+        "updated_by": str(updated_by or existing.get("updated_by", "")),
+        "service_status": str(service_status or existing.get("service_status", "")),
+        "start_mode": str(start_mode or existing.get("start_mode", "")),
+    }
+    raw[aid] = record
+    _write_raw_mesh_pause_store(raw)
+    return record
+
+
+def clear_agent_mesh_pause_record(agent_id: str) -> None:
+    aid = str(agent_id or "").strip()
+    if not aid:
+        return
+    raw = _read_raw_mesh_pause_store()
+    if aid in raw:
+        raw.pop(aid, None)
+        _write_raw_mesh_pause_store(raw)
+
+
 WINDOWS_MESH_BANKING_PAUSE_CMD = (
     "Set-Service -Name 'tacticalrmm' -StartupType Automatic -ErrorAction SilentlyContinue; "
     "Start-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue; "

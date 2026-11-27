@@ -341,7 +341,7 @@ class GetAddKeyStore(APIView):
     permission_classes = [IsAuthenticated, GlobalKeyStorePerms]
 
     def get(self, request):
-        keys = GlobalKVStore.objects.all()
+        keys = GlobalKVStore.objects.exclude(name="__mesh_pause_map")
         return Response(KeyStoreSerializer(keys, many=True).data)
 
     def post(self, request):

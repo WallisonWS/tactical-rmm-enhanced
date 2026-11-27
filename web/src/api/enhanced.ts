@@ -719,19 +719,44 @@ export async function runFleetBulkCLI(payload: {
 
 export type MeshPauseAction = "pause_mesh_temp" | "pause_mesh_permanent" | "resume_mesh";
 
+export interface MeshPauseRecord {
+  mode: "temporary" | "permanent" | string;
+  note: string;
+  updated_at?: string;
+  updated_by?: string;
+  service_status?: string;
+  start_mode?: string;
+}
+
 export interface MeshPauseControlResponse {
   message: string;
   mode: string;
   service_status?: string;
   start_mode?: string;
   processes?: number | null;
+  record?: MeshPauseRecord | null;
+}
+
+export interface MeshCategoryNoteResponse {
+  note: string;
+  updated_at: string;
+  updated_by: string;
 }
 
 export async function controlAgentMeshPause(
   agentId: string,
   action: MeshPauseAction,
   keepalive = false,
+  note?: string,
 ): Promise<MeshPauseControlResponse> {
+  const payload: Record<string, any> = {
+    action,
+    fire_and_forget: keepalive,
+  };
+  if (typeof note === "string") {
+    payload.note = note;
+  }
+
   if (keepalive && typeof fetch !== "undefined") {
     const token = useAuthStore().token;
     const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -739,7 +764,7 @@ export async function controlAgentMeshPause(
     await fetch(`${getBaseUrl()}/agents/${agentId}/meshcentral/`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ action, fire_and_forget: true }),
+      body: JSON.stringify(payload),
       keepalive: true,
       credentials: "include",
     });
@@ -749,10 +774,7 @@ export async function controlAgentMeshPause(
     };
   }
 
-  const { data } = await axios.post(`/agents/${agentId}/meshcentral/`, {
-    action,
-    fire_and_forget: false,
-  });
+  const { data } = await axios.post(`/agents/${agentId}/meshcentral/`, payload);
   if (typeof data === "string") {
     return { message: data, mode: action };
   }
@@ -762,6 +784,42 @@ export async function controlAgentMeshPause(
     service_status: data?.service_status,
     start_mode: data?.start_mode,
     processes: data?.processes,
+    record: data?.record || null,
+  };
+}
+
+export async function updateAgentMeshPauseNote(
+  agentId: string,
+  note: string,
+  mode?: "temporary" | "permanent",
+): Promise<{ message: string; mode: string; record: MeshPauseRecord }> {
+  const { data } = await axios.post(`/agents/${agentId}/meshcentral/`, {
+    action: "update_mesh_note",
+    note,
+    ...(mode ? { mode } : {}),
+  });
+  return {
+    message: data?.message || "Nota atualizada com sucesso.",
+    mode: data?.mode || mode || "permanent",
+    record: data?.record || { mode: mode || "permanent", note },
+  };
+}
+
+export async function fetchMeshCategoryNote(): Promise<MeshCategoryNoteResponse> {
+  const { data } = await axios.get("/agents/mesh-pause-note/");
+  return {
+    note: data?.note || "",
+    updated_at: data?.updated_at || "",
+    updated_by: data?.updated_by || "",
+  };
+}
+
+export async function saveMeshCategoryNote(note: string): Promise<MeshCategoryNoteResponse> {
+  const { data } = await axios.post("/agents/mesh-pause-note/", { note });
+  return {
+    note: data?.note || "",
+    updated_at: data?.updated_at || "",
+    updated_by: data?.updated_by || "",
   };
 }
 

@@ -55,6 +55,25 @@ class AgentSerializer(serializers.ModelSerializer):
     effective_patch_policy = serializers.SerializerMethodField()
     alert_template = serializers.SerializerMethodField()
     effective_default_shell = serializers.SerializerMethodField()
+    mesh_pause_mode = serializers.SerializerMethodField()
+    mesh_pause_info = serializers.SerializerMethodField()
+
+    def _resolve_mesh_pause_record(self, obj):
+        pause_map = self.context.get("mesh_pause_map")
+        if pause_map is None:
+            from agents.utils import get_mesh_pause_map
+
+            pause_map = get_mesh_pause_map()
+            self.context["mesh_pause_map"] = pause_map
+        rec = pause_map.get(obj.agent_id)
+        return rec if isinstance(rec, dict) else None
+
+    def get_mesh_pause_mode(self, obj) -> str:
+        rec = self._resolve_mesh_pause_record(obj)
+        return str(rec.get("mode") or "") if rec else ""
+
+    def get_mesh_pause_info(self, obj):
+        return self._resolve_mesh_pause_record(obj)
 
     def get_effective_default_shell(self, obj):
         return obj.effective_default_shell
@@ -109,6 +128,25 @@ class AgentTableSerializer(serializers.ModelSerializer):
     physical_disks = serializers.ReadOnlyField()
     serial_number = serializers.ReadOnlyField()
     custom_fields = AgentCustomFieldSerializer(many=True, read_only=True)
+    mesh_pause_mode = serializers.SerializerMethodField()
+    mesh_pause_info = serializers.SerializerMethodField()
+
+    def _resolve_mesh_pause_record(self, obj):
+        pause_map = self.context.get("mesh_pause_map")
+        if pause_map is None:
+            from agents.utils import get_mesh_pause_map
+
+            pause_map = get_mesh_pause_map()
+            self.context["mesh_pause_map"] = pause_map
+        rec = pause_map.get(obj.agent_id)
+        return rec if isinstance(rec, dict) else None
+
+    def get_mesh_pause_mode(self, obj) -> str:
+        rec = self._resolve_mesh_pause_record(obj)
+        return str(rec.get("mode") or "") if rec else ""
+
+    def get_mesh_pause_info(self, obj):
+        return self._resolve_mesh_pause_record(obj)
 
     def get_has_patches_pending(self, obj) -> bool:
         return getattr(obj, "has_patches_pending", False)
@@ -188,6 +226,8 @@ class AgentTableSerializer(serializers.ModelSerializer):
             "physical_disks",
             "custom_fields",
             "serial_number",
+            "mesh_pause_mode",
+            "mesh_pause_info",
         ]
 
 

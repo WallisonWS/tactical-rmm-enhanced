@@ -292,8 +292,56 @@
             </q-badge>
           </q-td>
           <q-td key="hostname" :props="props">
-            <div class="row no-wrap items-center">
+            <div class="row no-wrap items-center" style="gap: 4px">
               <span>{{ props.row.hostname }}</span>
+              <q-badge
+                v-if="props.row.mesh_pause_mode === 'permanent' || props.row.mesh_pause_mode === 'temporary'"
+                :color="props.row.mesh_pause_mode === 'permanent' ? 'deep-orange-8' : 'amber-9'"
+                text-color="white"
+                class="cursor-pointer row no-wrap items-center"
+                style="font-size: 10px; padding: 2px 6px; gap: 3px"
+                @click.stop="editMeshPauseNote(props.row)"
+              >
+                <q-icon
+                  :name="props.row.mesh_pause_mode === 'permanent' ? 'account_balance' : 'pause_circle_outline'"
+                  size="11px"
+                />
+                <span>{{ props.row.mesh_pause_mode === "permanent" ? "Mesh Desativado" : "Mesh Pausado" }}</span>
+                <q-tooltip max-width="340px">
+                  <b>{{
+                    props.row.mesh_pause_mode === "permanent"
+                      ? "Mesh Desativado Permanentemente (Modo Banco)"
+                      : "Mesh Pausado Temporariamente (Modo Banco)"
+                  }}</b><br />
+                  <span v-if="props.row.mesh_pause_info?.note">
+                    <b>Nota da TI:</b> {{ props.row.mesh_pause_info.note }}<br />
+                  </span>
+                  <span v-if="props.row.mesh_pause_info?.updated_by">
+                    Por: {{ props.row.mesh_pause_info.updated_by }}<br />
+                  </span>
+                  <i>Clique aqui para adicionar ou editar a nota para a equipe.</i>
+                </q-tooltip>
+              </q-badge>
+              <q-badge
+                v-if="props.row.mesh_pause_mode === 'permanent' || props.row.mesh_pause_mode === 'temporary'"
+                outline
+                :color="props.row.mesh_pause_info?.note ? 'orange-4' : 'grey-5'"
+                class="cursor-pointer row no-wrap items-center"
+                style="font-size: 10px; padding: 1px 5px; gap: 3px; max-width: 190px"
+                @click.stop="editMeshPauseNote(props.row)"
+              >
+                <q-icon name="edit_note" size="12px" />
+                <span class="ellipsis">
+                  {{ props.row.mesh_pause_info?.note || "+ Nota" }}
+                </span>
+                <q-tooltip max-width="340px">
+                  {{
+                    props.row.mesh_pause_info?.note
+                      ? `Nota da equipe: ${props.row.mesh_pause_info.note} (clique para editar)`
+                      : "Clique para adicionar uma nota de identificação para a equipe de TI"
+                  }}
+                </q-tooltip>
+              </q-badge>
               <q-badge
                 v-if="domainInfoFor(props.row.agent_id)?.part_of_domain === false"
                 color="amber-9"
@@ -315,14 +363,32 @@
                 flat
                 round
                 size="sm"
-                color="primary"
-                icon="computer"
+                :color="
+                  props.row.mesh_pause_mode === 'permanent'
+                    ? 'deep-orange-5'
+                    : props.row.mesh_pause_mode === 'temporary'
+                      ? 'amber-6'
+                      : 'primary'
+                "
+                :icon="props.row.mesh_pause_mode === 'permanent' ? 'account_balance' : 'computer'"
                 @click.stop="
                   agentRowSelected(props.row.agent_id, props.row.plat);
                   runTakeControl(props.row.agent_id);
                 "
               >
-                <q-tooltip>{{ t("agentMenu.takeControl") }}</q-tooltip>
+                <q-tooltip max-width="320px">
+                  <template v-if="props.row.mesh_pause_mode === 'permanent'">
+                    <b>Mesh Desativado Permanentemente (Modo Banco)</b><br />
+                    <span v-if="props.row.mesh_pause_info?.note">Nota: {{ props.row.mesh_pause_info.note }}<br /></span>
+                    Clique para ver opções ou use Conectar RDP / Segundo Plano.
+                  </template>
+                  <template v-else-if="props.row.mesh_pause_mode === 'temporary'">
+                    <b>Mesh Pausado Temporariamente</b> — clique para acordar Controle Remoto.
+                  </template>
+                  <template v-else>
+                    {{ t("agentMenu.takeControl") }}
+                  </template>
+                </q-tooltip>
               </q-btn>
               <q-btn
                 dense
@@ -452,8 +518,9 @@ import {
   downloadNativeRDPFile,
   resolveFirstReachableHost,
   getEntityBadgeColor,
+  updateAgentMeshPauseNote,
 } from "@/api/enhanced";
-import { notifySuccess, notifyWarning } from "@/utils/notify";
+import { notifySuccess, notifyError, notifyWarning } from "@/utils/notify";
 import { t } from "@/i18n";
 import { capitalize } from "@vue/shared";
 
@@ -522,6 +589,37 @@ export default {
       const map = fleetDomainMap.value || {};
       return map[agent_id] || null;
     },
+    editMeshPauseNote(row) {
+      const existingNote = row?.mesh_pause_info?.note || "";
+      this.$q
+        .dialog({
+          title: `Nota de Mesh Desativado — ${row.hostname}`,
+          message:
+            "Informe o motivo / orientação para que toda a equipe de TI identifique facilmente este computador:",
+          prompt: {
+            model: existingNote,
+            type: "text",
+            isValid: () => true,
+          },
+          cancel: { label: "Cancelar", flat: true },
+          ok: { label: "Salvar Nota", color: "deep-orange-7", unelevated: true },
+          persistent: true,
+        })
+        .onOk(async (text) => {
+          try {
+            const res = await updateAgentMeshPauseNote(
+              row.agent_id,
+              String(text || "").trim(),
+              row.mesh_pause_mode === "temporary" ? "temporary" : "permanent",
+            );
+            notifySuccess(res.message);
+            this.$store.commit("setRefreshSummaryTab", true);
+            this.refreshDashboard();
+          } catch (e) {
+            notifyError(e?.response?.data || "Falha ao salvar nota de Mesh Desativado.");
+          }
+        });
+    },
     entityBadgeColor(name) {
       return getEntityBadgeColor(name);
     },
@@ -552,6 +650,7 @@ export default {
       let actions = false;
       let reboot = false;
       let maintenance = false;
+      let meshDisabled = false;
       let outsideAd = false;
       let inAd = false;
       const searchWords = [];
@@ -567,6 +666,7 @@ export default {
           else if (filter === "checksfailing") checks = true;
           else if (filter === "rebootneeded") reboot = true;
           else if (filter === "maintenance") maintenance = true;
+          else if (filter === "meshdisabled") meshDisabled = true;
           else if (filter === "outsidead") outsideAd = true;
           else if (filter === "inad") inAd = true;
           else if (filter === "windows" || filter === "linux" || filter === "darwin")
@@ -591,6 +691,8 @@ export default {
           if (actions && row.pending_actions_count === 0) return false;
           if (reboot && !row.needs_reboot) return false;
           if (maintenance && !row.maintenance_mode) return false;
+          if (meshDisabled && row.mesh_pause_mode !== "permanent" && row.mesh_pause_mode !== "temporary")
+            return false;
           if (platformFilter && row.plat !== platformFilter) return false;
           if (outsideAd) {
             const info = this.domainInfoFor(row.agent_id);
@@ -618,18 +720,21 @@ export default {
 
         if (searchWords.length === 0) return true;
 
-        // Multi-word text filter: every word must match at least one column
-        return searchWords.every((word) =>
-          allColumns.some((col) => {
-            let valObj = cellValue(col, row);
-            if (Array.isArray(valObj)) {
-              valObj = valObj.map((item) => (item.value ? item.value : item));
-            }
-            const val = valObj + "";
-            const haystack =
-              val === "undefined" || val === "null" ? "" : val.toLowerCase();
-            return haystack.indexOf(word) !== -1;
-          }),
+        // Multi-word text filter: every word must match at least one column or Mesh pause note
+        const meshNoteHaystack = `${row.mesh_pause_mode || ""} ${row.mesh_pause_info?.note || ""}`.toLowerCase();
+        return searchWords.every(
+          (word) =>
+            meshNoteHaystack.indexOf(word) !== -1 ||
+            allColumns.some((col) => {
+              let valObj = cellValue(col, row);
+              if (Array.isArray(valObj)) {
+                valObj = valObj.map((item) => (item.value ? item.value : item));
+              }
+              const val = valObj + "";
+              const haystack =
+                val === "undefined" || val === "null" ? "" : val.toLowerCase();
+              return haystack.indexOf(word) !== -1;
+            }),
         );
       });
     },

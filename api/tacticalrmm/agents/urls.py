@@ -165,6 +165,7 @@ urlpatterns = [
     path("maintenance/bulk/", views.agent_maintenance),
     path("actions/bulk/", views.bulk),
     path("versions/", views.get_agent_versions),
+    path("mesh-pause-note/", views.MeshPauseCategoryNoteView.as_view()),
     path("update/", views.update_agents),
     path("installer/", views.install_agent),
     path("bulkrecovery/", views.bulk_agent_recovery),

@@ -94,6 +94,33 @@
         >
           Modo de Manutenção
         </q-badge>
+        <q-badge
+          v-if="summary.mesh_pause_mode === 'permanent' || summary.mesh_pause_mode === 'temporary'"
+          :color="summary.mesh_pause_mode === 'permanent' ? 'deep-orange-8' : 'amber-9'"
+          text-color="white"
+          class="text-weight-bold q-px-sm cursor-pointer row no-wrap items-center"
+          style="border-radius: 6px; padding-top: 3px; padding-bottom: 3px; gap: 4px"
+          @click="editSummaryMeshNote"
+        >
+          <q-icon
+            :name="summary.mesh_pause_mode === 'permanent' ? 'account_balance' : 'pause_circle_outline'"
+            size="13px"
+          />
+          <span>
+            {{
+              summary.mesh_pause_mode === "permanent"
+                ? "Mesh Desativado (Permanente)"
+                : "Mesh Pausado (Temporário)"
+            }}
+          </span>
+          <span v-if="summary.mesh_pause_info?.note" class="text-weight-regular">
+            — {{ summary.mesh_pause_info.note }}
+          </span>
+          <q-icon name="edit_note" size="14px" />
+          <q-tooltip max-width="340px">
+            Clique para editar a nota de identificação deste computador na categoria <b>Mesh Desativado</b>.
+          </q-tooltip>
+        </q-badge>
 
         <span class="text-caption" :class="$q.dark.isActive ? 'text-grey-4' : 'text-grey-7'">
           &bull; {{ summary.operating_system }}
@@ -706,9 +733,9 @@
 
 <script>
 // composition imports
-import { ref, computed, watch, onMounted } from "vue";
+import { ref, computed, watch, onMounted, inject } from "vue";
 import { useStore } from "vuex";
-import { copyToClipboard } from "quasar";
+import { copyToClipboard, useQuasar } from "quasar";
 import {
   fetchAgent,
   refreshAgentWMI,
@@ -726,6 +753,7 @@ import {
   fetchAgentInventoryTag,
   saveAgentInventoryTag,
   getEntityBadgeColor,
+  updateAgentMeshPauseNote,
 } from "@/api/enhanced";
 import { notifySuccess, notifyError, notifyWarning } from "@/utils/notify";
 import { fetchCustomFields } from "@/api/core";
@@ -764,7 +792,9 @@ export default {
   },
   setup() {
     // vuex setup
+    const $q = useQuasar();
     const store = useStore();
+    const refreshDashboard = inject("refreshDashboard", () => {});
     const selectedAgent = computed(() => store.state.selectedRow);
     const refreshSummaryTab = computed(() => store.state.refreshSummaryTab);
     const dash_info_color = computed(() => store.state.dash_info_color);
@@ -1103,6 +1133,43 @@ export default {
       });
     }
 
+    function editSummaryMeshNote() {
+      if (!summary.value) return;
+      const agentObj = summary.value;
+      const existingNote = agentObj?.mesh_pause_info?.note || "";
+      $q.dialog({
+        title: `Nota de Mesh Desativado — ${agentObj.hostname}`,
+        message: "Escreva o motivo / orientação visível para toda a equipe de TI:",
+        prompt: {
+          model: existingNote,
+          type: "text",
+          isValid: () => true,
+        },
+        cancel: { label: "Cancelar", flat: true },
+        ok: { label: "Salvar Nota", color: "deep-orange-7", unelevated: true },
+        persistent: true,
+      }).onOk(async (text) => {
+        try {
+          const res = await updateAgentMeshPauseNote(
+            agentObj.agent_id,
+            String(text || "").trim(),
+            agentObj.mesh_pause_mode === "temporary" ? "temporary" : "permanent",
+          );
+          if (summary.value) {
+            summary.value = {
+              ...summary.value,
+              mesh_pause_mode: res.mode,
+              mesh_pause_info: res.record,
+            };
+          }
+          notifySuccess(res.message);
+          refreshDashboard();
+        } catch (e) {
+          notifyError(e?.response?.data || "Falha ao salvar nota de Mesh Desativado.");
+        }
+      });
+    }
+
     return {
       // reactive data
       summary,
@@ -1144,6 +1211,7 @@ export default {
       submitPatrimonio,
       getEntityBadgeColor,
       copySpecValue,
+      editSummaryMeshNote,
     };
   },
 };

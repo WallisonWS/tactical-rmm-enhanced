@@ -373,6 +373,29 @@
                 </q-btn>
 
                 <q-btn
+                  dense
+                  no-caps
+                  unelevated
+                  class="trmm-filter-pill"
+                  :class="{ 'trmm-filter-pill--active-amber': hasToken('is:meshdisabled') }"
+                  @click="setQuickFilter('is:meshdisabled')"
+                >
+                  <q-icon
+                    name="account_balance"
+                    size="15px"
+                    class="q-mr-xs"
+                    :color="hasToken('is:meshdisabled') ? 'white' : meshDisabledCount > 0 ? 'deep-orange-4' : 'grey-5'"
+                  />
+                  <span>Mesh Desativado</span>
+                  <span class="trmm-pill-count">{{ meshDisabledCount }}</span>
+                  <q-tooltip max-width="320px">
+                    <b>Categoria: Mesh Desativado (Modo Banco)</b><br />
+                    Permanente: <b>{{ meshPermanentCount }}</b> &bull; Temporário: <b>{{ meshTempCount }}</b><br />
+                    Clique para filtrar e ver/editar a nota da equipe de TI.
+                  </q-tooltip>
+                </q-btn>
+
+                <q-btn
                   v-if="failingChecksCount > 0"
                   dense
                   no-caps
@@ -635,6 +658,18 @@
                                   <q-item-label class="text-body2">Em Modo de Manutenção</q-item-label>
                                 </q-item-section>
                               </q-item>
+
+                              <q-item tag="label" clickable v-ripple class="trmm-filter-row">
+                                <q-item-section side class="q-pr-xs">
+                                  <q-checkbox dense size="sm" color="deep-orange-6" v-model="filterMeshDisabled" @update:model-value="applyFilter" />
+                                </q-item-section>
+                                <q-item-section side class="q-pr-xs">
+                                  <q-icon name="account_balance" size="16px" color="deep-orange-4" />
+                                </q-item-section>
+                                <q-item-section>
+                                  <q-item-label class="text-body2">Mesh Desativado (Modo Banco)</q-item-label>
+                                </q-item-section>
+                              </q-item>
                             </q-list>
                           </div>
 
@@ -857,6 +892,70 @@
                 </template>
               </q-input>
             </div>
+            <!-- Banner da Categoria: Mesh Desativado com Nota Editável da Equipe -->
+            <div
+              v-if="hasToken('is:meshdisabled')"
+              class="row items-center justify-between wrap q-px-md q-py-xs"
+              :style="
+                $q.dark.isActive
+                  ? 'background: rgba(194, 65, 12, 0.16); border-bottom: 1px solid rgba(251, 146, 60, 0.35); gap: 8px'
+                  : 'background: #fff7ed; border-bottom: 1px solid #fed7aa; gap: 8px'
+              "
+            >
+              <div class="row items-center wrap" style="gap: 8px; min-width: 0; flex: 1">
+                <q-icon name="account_balance" size="18px" color="deep-orange-5" />
+                <span class="text-weight-bold text-caption" :class="$q.dark.isActive ? 'text-orange-3' : 'text-deep-orange-9'">
+                  Categoria: Mesh Desativado
+                </span>
+                <q-badge color="deep-orange-8" text-color="white" class="text-weight-bold">
+                  Permanente: {{ meshPermanentCount }}
+                </q-badge>
+                <q-badge color="amber-9" text-color="white" class="text-weight-bold">
+                  Temporário: {{ meshTempCount }}
+                </q-badge>
+                <span
+                  class="text-caption"
+                  :class="$q.dark.isActive ? 'text-grey-2' : 'text-grey-9'"
+                  style="white-space: normal"
+                >
+                  <b>Nota da Equipe:</b>
+                  {{
+                    meshCategoryNote.note ||
+                    "Nenhuma nota geral cadastrada ainda — clique em 'Editar Nota da Categoria' para orientar a equipe de TI (ex.: setor Financeiro / bancos)."
+                  }}
+                </span>
+                <span
+                  v-if="meshCategoryNote.updated_by"
+                  class="text-caption"
+                  :class="$q.dark.isActive ? 'text-grey-5' : 'text-grey-7'"
+                >
+                  (por {{ meshCategoryNote.updated_by }})
+                </span>
+              </div>
+              <div class="row items-center no-wrap" style="gap: 6px">
+                <q-btn
+                  dense
+                  unelevated
+                  no-caps
+                  size="sm"
+                  color="deep-orange-7"
+                  icon="edit_note"
+                  label="Editar Nota da Categoria"
+                  @click="openEditMeshCategoryNoteDialog"
+                />
+                <q-btn
+                  dense
+                  flat
+                  no-caps
+                  size="sm"
+                  :color="$q.dark.isActive ? 'grey-4' : 'grey-7'"
+                  icon="close"
+                  label="Ver Todos"
+                  @click="setQuickFilter('is:meshdisabled')"
+                />
+              </div>
+            </div>
+
             <div class="col full-width overflow-hidden" style="min-height: 0">
               <AgentTable
                 :agents="filteredAgents"
@@ -934,7 +1033,13 @@ import AlertTemplateAdd from "@/components/modals/alerts/AlertTemplateAdd.vue";
 import IntegrationsContextMenu from "@/components/ui/IntegrationsContextMenu.vue";
 
 import { removeClient, removeSite } from "@/api/clients";
-import { fetchFleetExecutiveSummary, fleetDomainMap, syncAndCleanupFleet } from "@/api/enhanced";
+import {
+  fetchFleetExecutiveSummary,
+  fleetDomainMap,
+  syncAndCleanupFleet,
+  fetchMeshCategoryNote,
+  saveMeshCategoryNote,
+} from "@/api/enhanced";
 import { useDashboardStore } from "@/stores/dashboard";
 import { t } from "@/i18n";
 
@@ -981,6 +1086,12 @@ export default {
       filterChecksFailing: false,
       filterRebootNeeded: false,
       filterMaintenance: false,
+      filterMeshDisabled: false,
+      meshCategoryNote: {
+        note: "",
+        updated_at: "",
+        updated_by: "",
+      },
       urlActions: [],
       columns: [
         {
@@ -1165,6 +1276,7 @@ export default {
       this.filterChecksFailing = false;
       this.filterActionsPending = false;
       this.filterMaintenance = false;
+      this.filterMeshDisabled = false;
       this.filterAvailability = "all";
       this.filterPlatform = "all";
       this.filterAdStatus = "all";
@@ -1181,6 +1293,7 @@ export default {
       this.filterActionsPending = tokens.includes("is:actionspending");
       this.filterRebootNeeded = tokens.includes("is:rebootneeded");
       this.filterMaintenance = tokens.includes("is:maintenance");
+      this.filterMeshDisabled = tokens.includes("is:meshdisabled");
 
       if (tokens.includes("is:online")) this.filterAvailability = "online";
       else if (tokens.includes("is:disconnected")) this.filterAvailability = "disconnected";
@@ -1197,6 +1310,41 @@ export default {
       if (tokens.includes("is:outsidead")) this.filterAdStatus = "outsidead";
       else if (tokens.includes("is:inad")) this.filterAdStatus = "inad";
       else this.filterAdStatus = "all";
+    },
+    async loadMeshCategoryNote() {
+      try {
+        const res = await fetchMeshCategoryNote();
+        this.meshCategoryNote = res;
+      } catch (e) {
+        // ignore transient error
+      }
+    },
+    openEditMeshCategoryNoteDialog() {
+      this.$q
+        .dialog({
+          title: "Nota da Categoria — Mesh Desativado",
+          message:
+            "Escreva uma nota visível para toda a equipe de TI sempre que abrir a categoria 'Mesh Desativado' (ex.: motivo, procedimento de suporte com RDP/2º Plano, responsável):",
+          prompt: {
+            model:
+              this.meshCategoryNote.note ||
+              "Computadores do setor Financeiro com Mesh desativado para acesso a bancos (Warsaw / Topaz). Usar Conectar RDP (.rdp) ou Segundo Plano Remoto.",
+            type: "textarea",
+            isValid: () => true,
+          },
+          cancel: { label: "Cancelar", flat: true },
+          ok: { label: "Salvar Nota da Categoria", color: "deep-orange-7", unelevated: true },
+          persistent: true,
+        })
+        .onOk(async (text) => {
+          try {
+            const saved = await saveMeshCategoryNote(String(text || "").trim());
+            this.meshCategoryNote = saved;
+            this.notifySuccess("Nota da categoria 'Mesh Desativado' atualizada para toda a equipe!");
+          } catch (e) {
+            this.notifyError("Falha ao salvar a nota da categoria.");
+          }
+        });
     },
     async runFullFleetSync() {
       this.$q.loading.show({ message: "Sincronizando 100% dos agentes via NATS e limpando duplicatas..." });
@@ -1408,6 +1556,7 @@ export default {
       if (this.filterActionsPending) tokens.push("is:actionspending");
       if (this.filterRebootNeeded) tokens.push("is:rebootneeded");
       if (this.filterMaintenance) tokens.push("is:maintenance");
+      if (this.filterMeshDisabled) tokens.push("is:meshdisabled");
 
       if (this.filterAvailability === "online") tokens.push("is:online");
       else if (this.filterAvailability === "disconnected") tokens.push("is:disconnected");
@@ -1518,6 +1667,9 @@ export default {
       let reboot = 0;
       let outsideAd = 0;
       let insideAd = 0;
+      let meshDisabled = 0;
+      let meshPermanent = 0;
+      let meshTemp = 0;
       for (let i = 0; i < list.length; i += 1) {
         const a = list[i];
         if (a.plat === "windows") windows += 1;
@@ -1535,6 +1687,13 @@ export default {
         if (a.checks && a.checks.has_failing_checks) failing += 1;
         if (a.has_patches_pending) patches += 1;
         if (a.needs_reboot) reboot += 1;
+        if (a.mesh_pause_mode === "permanent") {
+          meshDisabled += 1;
+          meshPermanent += 1;
+        } else if (a.mesh_pause_mode === "temporary") {
+          meshDisabled += 1;
+          meshTemp += 1;
+        }
 
         const dm = map[a.agent_id];
         if (dm) {
@@ -1555,6 +1714,9 @@ export default {
         reboot,
         outsideAd,
         insideAd,
+        meshDisabled,
+        meshPermanent,
+        meshTemp,
       };
     },
     windowsCount() {
@@ -1593,6 +1755,15 @@ export default {
     insideAdCount() {
       return this.filteredStats.insideAd;
     },
+    meshDisabledCount() {
+      return this.filteredStats.meshDisabled;
+    },
+    meshPermanentCount() {
+      return this.filteredStats.meshPermanent;
+    },
+    meshTempCount() {
+      return this.filteredStats.meshTemp;
+    },
     hasAnyTokenFilter() {
       return String(this.search || "").trim().length > 0;
     },
@@ -1603,6 +1774,7 @@ export default {
       if (this.filterChecksFailing) c += 1;
       if (this.filterRebootNeeded) c += 1;
       if (this.filterMaintenance) c += 1;
+      if (this.filterMeshDisabled) c += 1;
       if (this.filterAvailability !== "all") c += 1;
       if (this.filterPlatform !== "all") c += 1;
       if (this.filterAdStatus !== "all") c += 1;
@@ -1629,6 +1801,7 @@ export default {
   },
   mounted() {
     this.getTree();
+    this.loadMeshCategoryNote();
     if (Object.keys(fleetDomainMap.value || {}).length === 0) {
       fetchFleetExecutiveSummary().catch(() => {});
     }

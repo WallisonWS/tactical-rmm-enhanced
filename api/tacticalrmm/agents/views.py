@@ -34,9 +34,14 @@ from agents.utils import (
     WINDOWS_MESH_BANKING_PAUSE_CMD,
     WINDOWS_MESH_PERMANENT_PAUSE_CMD,
     WINDOWS_MESH_RESUME_CMD,
+    clear_agent_mesh_pause_record,
     ensure_agent_mesh_connection,
     get_agent_url,
+    get_mesh_category_note,
+    get_mesh_pause_map,
     parse_mesh_pause_output,
+    set_agent_mesh_pause_record,
+    set_mesh_category_note,
 )
 from core.models import CoreSettings
 from core.permissions import RunServerScriptPerms
@@ -261,7 +266,10 @@ class GetAgents(APIView):
                     "modified_time",
                 )
             )
-            serializer = AgentTableSerializer(agents, many=True)
+            mesh_pause_map = get_mesh_pause_map()
+            serializer = AgentTableSerializer(
+                agents, many=True, context={"mesh_pause_map": mesh_pause_map}
+            )
 
         # if detail=false
         else:
@@ -387,7 +395,9 @@ class GetUpdateDeleteAgent(APIView):
             ),
             agent_id=agent_id,
         )
-        return Response(AgentSerializer(agent).data)
+        return Response(
+            AgentSerializer(agent, context={"mesh_pause_map": get_mesh_pause_map()}).data
+        )
 
     # edit agent
     def put(self, request, agent_id):
@@ -596,6 +606,24 @@ class AgentMeshCentral(APIView):
         except Exception:
             pass
 
+        pause_map = get_mesh_pause_map()
+        existing_pause = pause_map.get(agent.agent_id)
+        detected_pause_mode = conn_info.get("mesh_pause_mode", "")
+        if detected_pause_mode == "permanent":
+            if not existing_pause or existing_pause.get("mode") != "permanent":
+                existing_pause = set_agent_mesh_pause_record(
+                    agent.agent_id,
+                    mode="permanent",
+                    updated_by=getattr(request.user, "username", ""),
+                    service_status=conn_info.get("mesh_service_status", "Disabled"),
+                    start_mode="Disabled",
+                )
+        elif conn_info.get("mesh_connected") and existing_pause and existing_pause.get("mode") == "temporary":
+            clear_agent_mesh_pause_record(agent.agent_id)
+            existing_pause = None
+
+        effective_pause_mode = detected_pause_mode or (existing_pause.get("mode", "") if existing_pause else "")
+
         ret = {
             "hostname": agent.hostname,
             "control": control,
@@ -609,7 +637,8 @@ class AgentMeshCentral(APIView):
             "mesh_node_found": conn_info["mesh_node_found"],
             "mesh_connected": conn_info["mesh_connected"],
             "mesh_service_status": conn_info["mesh_service_status"],
-            "mesh_pause_mode": conn_info.get("mesh_pause_mode", ""),
+            "mesh_pause_mode": effective_pause_mode,
+            "mesh_pause_info": existing_pause,
             "needs_recovery": conn_info["needs_recovery"],
             "diagnostic_reason": conn_info["diagnostic_reason"],
             "mesh_node_id": agent.mesh_node_id or "",
@@ -620,13 +649,46 @@ class AgentMeshCentral(APIView):
         }
         return Response(ret)
 
-    # start mesh recovery, temporary/permanent banking pause, or resume mesh
+    # start mesh recovery, temporary/permanent banking pause, note update, or resume mesh
     def post(self, request, agent_id):
         agent = get_object_or_404(Agent, agent_id=agent_id)
         action = str(request.data.get("action") or "").strip().lower()
 
+        if action == "update_mesh_note":
+            raw_note = request.data.get("note", "")
+            pause_map = get_mesh_pause_map()
+            existing = pause_map.get(agent.agent_id) or {}
+            req_mode = str(request.data.get("mode") or existing.get("mode") or "permanent").strip().lower()
+            if req_mode not in ("temporary", "permanent"):
+                req_mode = "permanent"
+            record = set_agent_mesh_pause_record(
+                agent.agent_id,
+                mode=req_mode,
+                note=str(raw_note or ""),
+                updated_by=request.user.username,
+            )
+            with suppress(Exception):
+                AuditLog.objects.create(
+                    username=request.user.username,
+                    agent=agent.hostname,
+                    agent_id=agent.agent_id,
+                    object_type="agent",
+                    action=AuditActionType.MODIFY,
+                    message=f"{request.user.username} atualizou nota de Mesh Desativado em {agent.hostname}",
+                    debug_info={"ip": getattr(request, "_client_ip", ""), "note": record.get("note", ""), "mode": req_mode},
+                )
+            return Response(
+                {
+                    "message": f"Nota de Mesh Desativado salva para {agent.hostname}.",
+                    "mode": record.get("mode", req_mode),
+                    "record": record,
+                }
+            )
+
         if action in ("stop_mesh", "pause_mesh_temp", "pause_mesh_permanent", "resume_mesh"):
             fire_and_forget = bool(request.data.get("fire_and_forget", False))
+            has_note_param = "note" in request.data
+            note_val = str(request.data.get("note") or "").strip()[:300] if has_note_param else None
 
             if agent.plat == AgentPlat.WINDOWS:
                 shell_name = "powershell"
@@ -670,6 +732,17 @@ class AgentMeshCentral(APIView):
                     )
                 except Exception:
                     pass
+                if action == "resume_mesh":
+                    clear_agent_mesh_pause_record(agent.agent_id)
+                else:
+                    set_agent_mesh_pause_record(
+                        agent.agent_id,
+                        mode="permanent" if action == "pause_mesh_permanent" else "temporary",
+                        note=note_val,
+                        updated_by=request.user.username,
+                        service_status="Stopped",
+                        start_mode="Disabled" if action == "pause_mesh_permanent" else "Manual",
+                    )
                 mode_label = (
                     "permanente"
                     if action == "pause_mesh_permanent"
@@ -710,8 +783,10 @@ class AgentMeshCentral(APIView):
             start_mode = parsed["start_mode"]
             procs = parsed["processes"]
             procs_txt = f" | Processos: {procs}" if procs is not None else ""
+            saved_record = None
 
             if action == "resume_mesh":
+                clear_agent_mesh_pause_record(agent.agent_id)
                 live_nid = parsed.get("node_id") or ""
                 if live_nid and agent.mesh_node_id != live_nid:
                     with suppress(Exception):
@@ -748,17 +823,32 @@ class AgentMeshCentral(APIView):
                     f"(Serviço: {svc_status} | Início: {start_mode}{procs_txt})."
                 )
             elif action == "pause_mesh_permanent":
+                saved_record = set_agent_mesh_pause_record(
+                    agent.agent_id,
+                    mode="permanent",
+                    note=note_val,
+                    updated_by=request.user.username,
+                    service_status=svc_status,
+                    start_mode=start_mode,
+                )
                 msg = (
                     f"Mesh Agent pausado PERMANENTEMENTE em {agent.hostname} "
                     f"(Serviço: {svc_status} | Início: {start_mode}{procs_txt}). "
-                    "Não voltará ao reiniciar nem ao abrir Controle Remoto até clicar em 'Reativar Mesh'. "
-                    "Tactical RMM e RDP seguem 100% online."
+                    "Identificado agora na categoria 'Mesh Desativado'. Tactical RMM e RDP seguem 100% online."
                 )
             else:
+                saved_record = set_agent_mesh_pause_record(
+                    agent.agent_id,
+                    mode="temporary",
+                    note=note_val,
+                    updated_by=request.user.username,
+                    service_status=svc_status,
+                    start_mode=start_mode,
+                )
                 msg = (
                     f"Mesh Agent pausado TEMPORARIAMENTE em {agent.hostname} "
                     f"(Serviço: {svc_status} | Início: {start_mode}{procs_txt}). "
-                    "Bancos liberados! Religa automaticamente no próximo Controle Remoto ou ao clicar em 'Reativar Mesh'."
+                    "Identificado na categoria 'Mesh Desativado' até religar no Controle Remoto ou em 'Reativar Mesh'."
                 )
 
             with suppress(Exception):
@@ -775,6 +865,7 @@ class AgentMeshCentral(APIView):
                         "service_status": svc_status,
                         "start_mode": start_mode,
                         "processes": procs,
+                        "note": (saved_record or {}).get("note", ""),
                     },
                 )
 
@@ -785,6 +876,7 @@ class AgentMeshCentral(APIView):
                     "service_status": svc_status,
                     "start_mode": start_mode,
                     "processes": procs,
+                    "record": saved_record,
                 }
             )
 
@@ -826,6 +918,26 @@ class AgentMeshCentral(APIView):
 
         sync_mesh_perms_task.delay()
         return Response(f"Repaired mesh agent on {agent.hostname}")
+
+
+class MeshPauseCategoryNoteView(APIView):
+    permission_classes = [IsAuthenticated, AgentPerms]
+
+    def get(self, request):
+        return Response(get_mesh_category_note())
+
+    def post(self, request):
+        note = str(request.data.get("note") or "")
+        entry = set_mesh_category_note(note=note, updated_by=request.user.username)
+        with suppress(Exception):
+            AuditLog.objects.create(
+                username=request.user.username,
+                object_type="core",
+                action=AuditActionType.MODIFY,
+                message=f"{request.user.username} atualizou a nota da categoria Mesh Desativado",
+                debug_info={"ip": getattr(request, "_client_ip", ""), "note": entry.get("note", "")},
+            )
+        return Response(entry)
 
 
 @api_view(["GET"])

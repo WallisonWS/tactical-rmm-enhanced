@@ -17,6 +17,22 @@
           "
         />
         <span class="text-caption text-weight-bold ellipsis">{{ agent.hostname }}</span>
+        <q-badge
+          v-if="agent.mesh_pause_mode === 'permanent'"
+          color="deep-orange-8"
+          text-color="white"
+          style="font-size: 9.5px; padding: 1px 5px"
+        >
+          Mesh Desativado
+        </q-badge>
+        <q-badge
+          v-else-if="agent.mesh_pause_mode === 'temporary'"
+          color="amber-9"
+          text-color="white"
+          style="font-size: 9.5px; padding: 1px 5px"
+        >
+          Mesh Pausado
+        </q-badge>
       </div>
       <q-btn dense flat round size="xs" icon="close" color="grey-5" v-close-popup />
     </div>
@@ -139,6 +155,27 @@
           <q-tooltip max-width="300px">
             Remove pausa temporária ou permanente, restaura o <b>Mesh Agent</b> para início Automático e inicia o serviço imediatamente.
           </q-tooltip>
+        </q-item>
+
+        <q-item
+          v-if="agent.mesh_pause_mode === 'permanent' || agent.mesh_pause_mode === 'temporary'"
+          clickable
+          v-ripple
+          v-close-popup
+          class="trmm-am-item"
+          @click="quickEditMeshPauseNote(agent)"
+        >
+          <q-item-section side>
+            <div class="trmm-am-icon trmm-am-icon--orange">
+              <q-icon size="15px" name="edit_note" />
+            </div>
+          </q-item-section>
+          <q-item-section>
+            <q-item-label>Editar Nota (Mesh Desativado)</q-item-label>
+            <q-item-label caption class="text-grey-5 ellipsis" style="font-size: 10.5px">
+              {{ agent.mesh_pause_info?.note || "Adicionar motivo para a equipe de TI" }}
+            </q-item-label>
+          </q-item-section>
         </q-item>
 
         <q-item clickable v-ripple class="trmm-am-item">
@@ -524,6 +561,7 @@ import {
   runAgentAdminAction,
   sendAgentITSupportMessage,
   controlAgentMeshPause,
+  updateAgentMeshPauseNote,
 } from "@/api/enhanced";
 import { notifySuccess, notifyError } from "@/utils/notify";
 
@@ -945,34 +983,64 @@ export default {
       }
     }
 
-    async function quickPauseMeshTemp(agent) {
-      $q.loading.show({ message: `Pausando Mesh temporariamente em ${agent.hostname}...` });
-      try {
-        const res = await controlAgentMeshPause(agent.agent_id, "pause_mesh_temp", false);
-        notifySuccess(res.message);
-      } catch (e) {
-        notifyError(
-          e?.response?.data ||
-            `Falha ao pausar Mesh temporariamente em ${agent.hostname}. Verifique se o computador está online.`,
-        );
-      } finally {
-        $q.loading.hide();
-      }
+    function quickPauseMeshTemp(agent) {
+      const existingNote = agent?.mesh_pause_info?.note || "";
+      $q.dialog({
+        title: `Pausar Mesh Temporariamente — ${agent.hostname}`,
+        message:
+          "O Mesh Agent será parado agora (Manual) para liberar acesso bancário e voltará ao abrir Controle Remoto. Adicione uma nota rápida para a equipe de TI (opcional):",
+        prompt: {
+          model: existingNote || "Modo Banco Temporário — acesso bancário",
+          type: "text",
+          isValid: () => true,
+        },
+        cancel: { label: "Cancelar", flat: true },
+        ok: { label: "Pausar Temporariamente", color: "amber-9", unelevated: true },
+        persistent: true,
+      }).onOk(async (note) => {
+        $q.loading.show({ message: `Pausando Mesh temporariamente em ${agent.hostname}...` });
+        try {
+          const res = await controlAgentMeshPause(agent.agent_id, "pause_mesh_temp", false, String(note || "").trim());
+          notifySuccess(res.message);
+          store.commit("setRefreshSummaryTab", true);
+          refreshDashboard();
+        } catch (e) {
+          notifyError(
+            e?.response?.data ||
+              `Falha ao pausar Mesh temporariamente em ${agent.hostname}. Verifique se o computador está online.`,
+          );
+        } finally {
+          $q.loading.hide();
+        }
+      });
     }
 
     function quickPauseMeshPermanent(agent) {
+      const existingNote = agent?.mesh_pause_info?.note || "";
       $q.dialog({
         title: `Pausar Mesh Permanentemente — ${agent.hostname}`,
         message:
-          "O serviço Mesh Agent será encerrado e colocado como DESATIVADO (Disabled) para evitar bloqueios em bancos (Warsaw / Topaz). Ele não voltará ao reiniciar nem ao abrir Controle Remoto até você clicar em 'Reativar Mesh'. O monitoramento Tactical RMM, Segundo Plano e RDP continuam 100% online. Deseja continuar?",
+          "O Mesh Agent será DESATIVADO (Disabled) para evitar bloqueios em bancos (Warsaw / Topaz) e não voltará ao reiniciar. Informe uma nota para a equipe de TI identificar este computador na categoria 'Mesh Desativado':",
+        prompt: {
+          model: existingNote || "Financeiro — acesso a bancos (Warsaw / Topaz). Usar RDP ou 2º Plano.",
+          type: "text",
+          isValid: () => true,
+        },
         cancel: { label: "Cancelar", flat: true },
         ok: { label: "Pausar Permanentemente", color: "negative", unelevated: true },
         persistent: true,
-      }).onOk(async () => {
+      }).onOk(async (note) => {
         $q.loading.show({ message: `Desativando Mesh permanentemente em ${agent.hostname}...` });
         try {
-          const res = await controlAgentMeshPause(agent.agent_id, "pause_mesh_permanent", false);
+          const res = await controlAgentMeshPause(
+            agent.agent_id,
+            "pause_mesh_permanent",
+            false,
+            String(note || "").trim(),
+          );
           notifySuccess(res.message);
+          store.commit("setRefreshSummaryTab", true);
+          refreshDashboard();
         } catch (e) {
           notifyError(
             e?.response?.data ||
@@ -989,6 +1057,8 @@ export default {
       try {
         const res = await controlAgentMeshPause(agent.agent_id, "resume_mesh", false);
         notifySuccess(res.message);
+        store.commit("setRefreshSummaryTab", true);
+        refreshDashboard();
       } catch (e) {
         notifyError(
           e?.response?.data ||
@@ -997,6 +1067,35 @@ export default {
       } finally {
         $q.loading.hide();
       }
+    }
+
+    function quickEditMeshPauseNote(agent) {
+      const existingNote = agent?.mesh_pause_info?.note || "";
+      $q.dialog({
+        title: `Nota de Mesh Desativado — ${agent.hostname}`,
+        message: "Escreva o motivo / orientação para que toda a equipe de TI identifique facilmente:",
+        prompt: {
+          model: existingNote,
+          type: "text",
+          isValid: () => true,
+        },
+        cancel: { label: "Cancelar", flat: true },
+        ok: { label: "Salvar Nota", color: "primary", unelevated: true },
+        persistent: true,
+      }).onOk(async (note) => {
+        try {
+          const res = await updateAgentMeshPauseNote(
+            agent.agent_id,
+            String(note || "").trim(),
+            agent.mesh_pause_mode === "temporary" ? "temporary" : "permanent",
+          );
+          notifySuccess(res.message);
+          store.commit("setRefreshSummaryTab", true);
+          refreshDashboard();
+        } catch (e) {
+          notifyError(e?.response?.data || "Falha ao salvar nota de Mesh Desativado.");
+        }
+      });
     }
 
     function quickSendUserNotice(agent) {
@@ -1057,6 +1156,7 @@ export default {
       quickPauseMeshTemp,
       quickPauseMeshPermanent,
       quickResumeMesh,
+      quickEditMeshPauseNote,
       quickSendUserNotice,
       t,
     };

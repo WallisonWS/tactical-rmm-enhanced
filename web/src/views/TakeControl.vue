@@ -139,6 +139,10 @@
             "Não foi possível estabelecer a sessão MeshCentral automaticamente para este computador."
           }}
         </div>
+        <div v-if="meshPauseNote" class="q-px-md q-py-xs q-mb-md" style="background: rgba(234, 88, 12, 0.2); border: 1px solid rgba(251, 146, 60, 0.45); border-radius: 8px; max-width: 640px">
+          <span class="text-caption text-orange-3 text-weight-bold">Nota da equipe de TI: </span>
+          <span class="text-body2 text-white">{{ meshPauseNote }}</span>
+        </div>
         <div v-if="meshServiceStatus && meshServiceStatus !== 'Unknown'" class="text-caption text-grey-5 q-mb-md">
           Serviço Mesh no endpoint: <b>{{ meshServiceStatus }}</b>
         </div>
@@ -299,6 +303,7 @@ export default {
     const meshConnected = ref(null);
     const meshServiceStatus = ref("");
     const meshPauseMode = ref("");
+    const meshPauseNote = ref("");
     const diagnosticReason = ref("");
     const loadingConn = ref(true);
     const forceShowIframe = ref(false);
@@ -350,6 +355,7 @@ export default {
         meshConnected.value = typeof data.mesh_connected === "boolean" ? data.mesh_connected : null;
         meshServiceStatus.value = data.mesh_service_status || "";
         meshPauseMode.value = data.mesh_pause_mode || "";
+        meshPauseNote.value = data.mesh_pause_info?.note || "";
         diagnosticReason.value = data.diagnostic_reason || "";
         if (forceWake && data.mesh_pause_mode === "permanent") {
           returnToPermanentOnExit.value = true;
@@ -557,6 +563,7 @@ export default {
       meshConnected,
       meshServiceStatus,
       meshPauseMode,
+      meshPauseNote,
       diagnosticReason,
       loadingConn,
       forceShowIframe,
