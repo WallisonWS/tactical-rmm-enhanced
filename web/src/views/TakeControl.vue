@@ -1,5 +1,12 @@
 <template>
-  <div>
+  <XPRemoteDesktop
+    v-if="xpNativeMode"
+    :agent-id="String(agentIdParam)"
+    :hostname="agentHostname"
+    :operating-system="xpOperatingSystem"
+    :initial-online="status === 'online'"
+  />
+  <div v-else>
     <q-bar>
       <span class="text-caption q-mr-sm">
         Status do Agente TRMM:
@@ -602,12 +609,17 @@ import {
 } from "@/api/enhanced";
 import { syncDarkModeWithSavedPalette } from "@/utils/themePalettes";
 import { notifySuccess, notifyError, notifyWarning } from "@/utils/notify";
+import XPRemoteDesktop from "@/components/agents/XPRemoteDesktop.vue";
 
 export default {
   name: "TakeControl",
+  components: { XPRemoteDesktop },
   setup() {
     // vue router
     const { params } = useRoute();
+    const agentIdParam = String(params.agent_id || "");
+    const xpNativeMode = ref(false);
+    const xpOperatingSystem = ref("");
     const autoPauseStorageKey = `trmm_autopause_mesh_${String(params.agent_id || "")}`;
     const readSavedAutoPause = () => {
       try {
@@ -1149,6 +1161,17 @@ export default {
           meshConnected.value = false;
           return;
         }
+        if (data.xp_native) {
+          xpNativeMode.value = true;
+          xpOperatingSystem.value = data.operating_system || "Microsoft Windows XP";
+          agentHostname.value = data.hostname || "";
+          status.value = data.status;
+          useMeta({
+            title: `${data.hostname} - ${data.client} - ${data.site} (XP) | Suporte CRD`,
+          });
+          return;
+        }
+        xpNativeMode.value = false;
         control.value = data.control;
         status.value = data.status;
         isWorkstation.value = data.monitoring_type === "workstation" && data.plat === "windows";
@@ -1389,6 +1412,9 @@ export default {
 
     return {
       // reactive data
+      agentIdParam,
+      xpNativeMode,
+      xpOperatingSystem,
       control,
       status,
       statusColor,

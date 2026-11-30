@@ -28,6 +28,7 @@ EXCLUDE_PATHS = (
     "/logout",
     "/agents/installer",
     "/agents/support-overlay/client",
+    "/agents/xp-agent",
     "/api/schema",
     "/accounts/ssoproviders/token",
     "/_allauth/browser/v1/config",

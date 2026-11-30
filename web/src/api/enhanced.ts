@@ -1000,6 +1000,98 @@ export async function pauseAgentMeshForBanking(
   return res.message;
 }
 
+export interface XPInstallerStatus {
+  binary_ready: boolean;
+  binary_size_bytes: number;
+  version: string;
+}
+
+export async function fetchXPInstallerStatus(): Promise<XPInstallerStatus> {
+  const { data } = await axios.get("/agents/xp-installer/");
+  return {
+    binary_ready: Boolean(data?.binary_ready),
+    binary_size_bytes: Number(data?.binary_size_bytes || 0),
+    version: String(data?.version || "1.0.0"),
+  };
+}
+
+export async function downloadXPInstallerZip(payload: {
+  site: number;
+  monitoring_type: "workstation" | "server";
+  description?: string;
+}): Promise<string> {
+  const resp = await axios.post("/agents/xp-installer/", payload, {
+    responseType: "blob",
+  });
+  const cd = String(resp.headers?.["content-disposition"] || "");
+  const m = cd.match(/filename="?([^";]+)"?/i);
+  const filename = m ? m[1] : "SuporteCRD-XP.zip";
+  const blob = new Blob([resp.data], { type: "application/zip" });
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => window.URL.revokeObjectURL(url), 1500);
+  return filename;
+}
+
+export interface XPRemoteEvent {
+  type: "move" | "mousedown" | "mouseup" | "click" | "dblclick" | "wheel" | "keydown" | "keyup" | "text" | "special";
+  x?: number;
+  y?: number;
+  button?: "left" | "right" | "middle";
+  delta_y?: number;
+  vk?: number;
+  text?: string;
+  special?: "win" | "alt_tab" | "taskmgr" | "ctrl_esc";
+}
+
+export async function xpRemoteAction(
+  agentId: string,
+  payload: Record<string, unknown>,
+  keepalive = false,
+): Promise<Record<string, unknown>> {
+  if (keepalive && typeof fetch !== "undefined") {
+    const token = useAuthStore().token;
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Token ${token}`;
+    await fetch(`${getBaseUrl()}/agents/${agentId}/xp-remote/`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      keepalive: true,
+      credentials: "include",
+    });
+    return { status: "ok" };
+  }
+  const { data } = await axios.post(`/agents/${agentId}/xp-remote/`, payload);
+  return data || {};
+}
+
+export async function fetchXPRemoteFrame(
+  agentId: string,
+  sinceSeq = 0,
+): Promise<{ status: number; blob: Blob | null; seq: number; width: number; height: number }> {
+  const resp = await axios.get(`/agents/${agentId}/xp-remote/frame/`, {
+    params: { since: sinceSeq },
+    responseType: "blob",
+    validateStatus: (s) => s === 200 || s === 204,
+  });
+  if (resp.status === 204 || !resp.data) {
+    return { status: 204, blob: null, seq: sinceSeq, width: 0, height: 0 };
+  }
+  return {
+    status: 200,
+    blob: resp.data as Blob,
+    seq: Number(resp.headers?.["x-frame-seq"] || sinceSeq + 1),
+    width: Number(resp.headers?.["x-screen-width"] || 1024),
+    height: Number(resp.headers?.["x-screen-height"] || 768),
+  };
+}
+
 export interface ADDirectoryComputer {
   name: string;
   dns_hostname: string;

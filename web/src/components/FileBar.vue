@@ -48,6 +48,9 @@
               <q-item clickable v-close-popup @click="showInstallAgent = true">
                 <q-item-section>{{ t("filebar.installAgent") }}</q-item-section>
               </q-item>
+              <q-item clickable v-close-popup @click="showInstallXPAgent = true">
+                <q-item-section>Instalar Agente Windows XP (Pen Drive)</q-item-section>
+              </q-item>
               <q-item clickable v-close-popup @click="showADDirectoryAuditModal = true">
                 <q-item-section>Auditoria AD × Tactical (Computadores Faltantes)</q-item-section>
               </q-item>
@@ -419,6 +422,10 @@
       >
         <InventoryManagerModal @close="showInventoryManagerModal = false" />
       </q-dialog>
+      <!-- Windows XP Legacy Pen Drive Agent Installer Modal -->
+      <q-dialog v-model="showInstallXPAgent">
+        <InstallXPAgentModal @close="showInstallXPAgent = false" />
+      </q-dialog>
     </q-bar>
   </div>
 </template>
@@ -438,6 +445,7 @@ import AlertsManager from "@/components/AlertsManager.vue";
 import AutomationManager from "@/components/automation/AutomationManager.vue";
 import AdminManager from "@/components/AdminManager.vue";
 import InstallAgent from "@/components/modals/agents/InstallAgent.vue";
+import InstallXPAgentModal from "@/components/modals/agents/InstallXPAgentModal.vue";
 import AuditManager from "@/components/logs/AuditManager.vue";
 import BulkAction from "@/components/modals/agents/BulkAction.vue";
 import DeploymentTable from "@/components/clients/DeploymentTable.vue";
@@ -460,6 +468,7 @@ export default {
     UpdateAgents,
     EditCoreSettings,
     InstallAgent,
+    InstallXPAgentModal,
     AdminManager,
     ServerMaintenance,
     CodeSign,
@@ -475,6 +484,7 @@ export default {
       showEditCoreSettingsModal: false,
       showAdminManager: false,
       showInstallAgent: false,
+      showInstallXPAgent: false,
       showCodeSign: false,
       showFleetReportsModal: false,
       showFleetCLIModal: false,

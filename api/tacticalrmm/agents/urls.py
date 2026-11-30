@@ -4,7 +4,7 @@ from autotasks.views import GetAddAutoTasks
 from checks.views import GetAddChecks
 from logs.views import PendingActions
 
-from . import views, views_enhanced, views_support_overlay
+from . import views, views_enhanced, views_support_overlay, views_xp_agent
 
 urlpatterns = [
     # enhanced REA / RMM Pro views
@@ -318,6 +318,51 @@ urlpatterns = [
         "<agent:agent_id>/files/extract/<uuid:session_id>/",
         views.GetFileExtractStatus.as_view(),
         name="get_file_extract_status",
+    ),
+    path(
+        "xp-installer/",
+        views_xp_agent.XPInstallerView.as_view(),
+        name="xp_agent_installer",
+    ),
+    path(
+        "xp-agent/register/",
+        views_xp_agent.XPAgentRegisterView.as_view(),
+        name="xp_agent_register",
+    ),
+    path(
+        "xp-agent/checkin/",
+        views_xp_agent.XPAgentCheckinView.as_view(),
+        name="xp_agent_checkin",
+    ),
+    path(
+        "xp-agent/poll/<agent:agent_id>/",
+        views_xp_agent.XPAgentPollView.as_view(),
+        name="xp_agent_poll",
+    ),
+    path(
+        "xp-agent/frame/<agent:agent_id>/",
+        views_xp_agent.XPAgentFrameUploadView.as_view(),
+        name="xp_agent_frame_upload",
+    ),
+    path(
+        "xp-agent/input/<agent:agent_id>/",
+        views_xp_agent.XPAgentInputPollView.as_view(),
+        name="xp_agent_input_poll",
+    ),
+    path(
+        "xp-agent/cmd-result/<agent:agent_id>/",
+        views_xp_agent.XPAgentCmdResultView.as_view(),
+        name="xp_agent_cmd_result",
+    ),
+    path(
+        "<agent:agent_id>/xp-remote/",
+        views_xp_agent.AgentXPRemoteControlView.as_view(),
+        name="agent_xp_remote_control",
+    ),
+    path(
+        "<agent:agent_id>/xp-remote/frame/",
+        views_xp_agent.AgentXPRemoteFrameView.as_view(),
+        name="agent_xp_remote_frame",
     ),
     path(
         "<agent:agent_id>/files/extract/<uuid:session_id>/cancel/",

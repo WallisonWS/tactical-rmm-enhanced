@@ -573,6 +573,38 @@ class AgentMeshCentral(APIView):
             Agent.objects.select_related("site__client").defer(*AGENT_DEFER),
             agent_id=agent_id,
         )
+        from agents.xp_agent import is_xp_native_agent
+
+        if is_xp_native_agent(agent):
+            return Response(
+                {
+                    "hostname": agent.hostname,
+                    "xp_native": True,
+                    "control": "",
+                    "terminal": "",
+                    "file": "",
+                    "status": agent.status,
+                    "db_status": agent.status,
+                    "nats_online": agent.status == AGENT_STATUS_ONLINE,
+                    "nats_broker_down": False,
+                    "mesh_reachable": True,
+                    "mesh_node_found": True,
+                    "mesh_connected": agent.status == AGENT_STATUS_ONLINE,
+                    "desktop_connected": False,
+                    "mesh_service_status": "Windows XP Native Agent",
+                    "mesh_pause_mode": "",
+                    "mesh_pause_info": None,
+                    "support_session": None,
+                    "needs_recovery": False,
+                    "diagnostic_reason": "",
+                    "mesh_node_id": "",
+                    "monitoring_type": agent.monitoring_type,
+                    "plat": agent.plat,
+                    "operating_system": agent.operating_system or "Microsoft Windows XP",
+                    "client": agent.client.name,
+                    "site": agent.site.name,
+                }
+            )
         core = get_core_settings()
         wake = str(request.query_params.get("wake", "1")).lower() not in ("0", "false")
         force_wake = str(request.query_params.get("force_wake", "0")).lower() in ("1", "true")
