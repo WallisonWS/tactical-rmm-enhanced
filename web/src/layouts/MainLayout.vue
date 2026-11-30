@@ -60,7 +60,7 @@
           <q-tooltip>{{ t("nav.backToDashboard") }}</q-tooltip>
         </q-btn>
         <q-toolbar-title>
-          Tactical RMM<span class="text-overline q-ml-sm"
+          Suporte CRD<span class="text-overline q-ml-sm"
             >v{{ currentTRMMVersion }}</span
           >
           <!-- update check -->

@@ -2,7 +2,7 @@
   "name": "web",
   "version": "0.101.65",
   "private": true,
-  "productName": "Tactical RMM",
+  "productName": "Suporte CRD",
   "scripts": {
     "serve": "quasar dev",
     "build": "quasar build",

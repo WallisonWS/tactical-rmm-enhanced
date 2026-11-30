@@ -6,12 +6,12 @@
           v-bind:style="$q.screen.lt.sm ? { width: '80%' } : { width: '30%' }"
         >
           <q-card-section class="row items-center justify-between q-pb-none">
-            <div class="text-caption text-grey">Tactical RMM Enhanced</div>
+            <div class="text-caption text-grey">TI CRD Medicina Diagnóstica</div>
             <LanguageSwitcher />
           </q-card-section>
           <q-card-section>
             <div class="text-center q-pt-sm">
-              <div class="col text-h4 ellipsis">Tactical RMM</div>
+              <div class="col text-h4 ellipsis">Suporte CRD</div>
             </div>
           </q-card-section>
           <q-card-section>

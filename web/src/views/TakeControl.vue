@@ -705,7 +705,7 @@ export default {
         iframeKey.value += 1;
 
         useMeta({
-          title: `${data.hostname} - ${data.client} - ${data.site} | Take Control`,
+          title: `${data.hostname} - ${data.client} - ${data.site} | Suporte CRD`,
         });
 
         // If NATS is reachable but Mesh binary/registration is broken/missing, attempt 1 auto-repair seamlessly
