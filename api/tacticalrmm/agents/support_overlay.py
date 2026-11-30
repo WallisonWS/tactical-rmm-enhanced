@@ -19,7 +19,7 @@ from tacticalrmm.constants import AgentPlat
 OVERLAY_BRAND_NAME = "Suporte CRD"
 OVERLAY_ORG_NAME = "TI CRD MEDICINA DIAGNÓSTICA"
 OVERLAY_SESSION_TTL_SECONDS = 60 * 60 * 6  # 6 hours hard safety TTL
-OVERLAY_HEARTBEAT_EXPIRE_SECONDS = 110  # auto-close remote widget if technician tab closed abruptly
+OVERLAY_HEARTBEAT_EXPIRE_SECONDS = 60  # auto-close remote widget if technician tab closed abruptly
 OVERLAY_MAX_MESSAGES = 120
 
 _WIDGET_PS1_CACHE: Optional[bytes] = None
@@ -104,6 +104,7 @@ def create_support_overlay_session(
     api_base_url: str,
     brand_name: str = OVERLAY_BRAND_NAME,
     org_name: str = OVERLAY_ORG_NAME,
+    mode: str = "auto",
 ) -> dict[str, Any]:
     # Gracefully mark any previous active overlay session for this agent as closed
     prev_sid = cache.get(_agent_cache_key(agent.agent_id))
@@ -117,6 +118,7 @@ def create_support_overlay_session(
     session_id = uuid.uuid4().hex
     token = secrets.token_urlsafe(24)
     tech_clean = _sanitize_text(technician or "Equipe de TI", 80)
+    clean_mode = "manual" if str(mode or "").lower() == "manual" else "auto"
 
     client_name = ""
     site_name = ""
@@ -135,8 +137,11 @@ def create_support_overlay_session(
         "org_name": _sanitize_text(org_name or OVERLAY_ORG_NAME, 90),
         "technician": tech_clean,
         "api_base_url": str(api_base_url or "").rstrip("/"),
+        "mode": clean_mode,
+        "saw_desktop_connected": clean_mode == "auto",
         "status": "active",
         "started_at": timezone.now().isoformat(),
+        "created_ts": now,
         "last_tech_heartbeat": now,
         "next_msg_id": 1,
         "messages": [],
@@ -155,18 +160,27 @@ def serialize_session_for_tech(session: dict[str, Any], since_id: int = 0) -> di
         "brand_name": session.get("brand_name", OVERLAY_BRAND_NAME),
         "org_name": session.get("org_name", OVERLAY_ORG_NAME),
         "technician": session.get("technician", ""),
+        "mode": session.get("mode", "auto"),
+        "saw_desktop_connected": bool(session.get("saw_desktop_connected", False)),
         "status": session.get("status", "closed"),
         "started_at": session.get("started_at", ""),
         "messages": msgs,
     }
 
 
-def touch_support_overlay_heartbeat(session_id: str, since_id: int = 0) -> Optional[dict[str, Any]]:
+def touch_support_overlay_heartbeat(
+    session_id: str,
+    since_id: int = 0,
+    *,
+    mark_desktop_seen: bool = False,
+) -> Optional[dict[str, Any]]:
     session = get_support_overlay_session(session_id)
     if not session:
         return None
     if session.get("status") == "active":
         session["last_tech_heartbeat"] = time.time()
+        if mark_desktop_seen and not session.get("saw_desktop_connected"):
+            session["saw_desktop_connected"] = True
         _save_session(session)
     return serialize_session_for_tech(session, since_id=since_id)
 
@@ -253,7 +267,8 @@ def build_windows_support_overlay_launcher(session: dict[str, Any], api_base_url
         "session_id": session.get("session_id", ""),
         "token": session.get("token", ""),
         "api_base_url": str(api_base_url or session.get("api_base_url") or "").rstrip("/"),
-        "poll_interval_ms": 2500,
+        "launch_mode": session.get("mode", "auto"),
+        "poll_interval_ms": 1500,
     }
     cfg_b64 = base64.b64encode(json.dumps(client_cfg, ensure_ascii=False).encode("utf-8")).decode("ascii")
 

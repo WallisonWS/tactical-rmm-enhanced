@@ -79,22 +79,25 @@ $cfg = [PSCustomObject]@{
     session_id       = ""
     token            = ""
     api_base_url     = ""
-    poll_interval_ms = 2500
+    launch_mode      = "auto"
+    poll_interval_ms = 1500
 }
 
 if (Test-Path $ConfigPath) {
     try {
         $rawCfg = [System.IO.File]::ReadAllText($ConfigPath, [System.Text.Encoding]::UTF8)
         $parsed = $rawCfg | ConvertFrom-Json
-        if ($parsed.brand_name)   { $cfg.brand_name   = [string]$parsed.brand_name }
-        if ($parsed.org_name)     { $cfg.org_name     = [string]$parsed.org_name }
-        if ($parsed.technician)   { $cfg.technician   = [string]$parsed.technician }
-        if ($parsed.hostname)     { $cfg.hostname     = [string]$parsed.hostname }
-        if ($parsed.site_name)    { $cfg.site_name    = [string]$parsed.site_name }
-        if ($parsed.client_name)  { $cfg.client_name  = [string]$parsed.client_name }
-        if ($parsed.session_id)   { $cfg.session_id   = [string]$parsed.session_id }
-        if ($parsed.token)        { $cfg.token        = [string]$parsed.token }
-        if ($parsed.api_base_url) { $cfg.api_base_url = ([string]$parsed.api_base_url).TrimEnd('/') }
+        if ($parsed.brand_name)       { $cfg.brand_name       = [string]$parsed.brand_name }
+        if ($parsed.org_name)         { $cfg.org_name         = [string]$parsed.org_name }
+        if ($parsed.technician)       { $cfg.technician       = [string]$parsed.technician }
+        if ($parsed.hostname)         { $cfg.hostname         = [string]$parsed.hostname }
+        if ($parsed.site_name)        { $cfg.site_name        = [string]$parsed.site_name }
+        if ($parsed.client_name)      { $cfg.client_name      = [string]$parsed.client_name }
+        if ($parsed.session_id)       { $cfg.session_id       = [string]$parsed.session_id }
+        if ($parsed.token)            { $cfg.token            = [string]$parsed.token }
+        if ($parsed.api_base_url)     { $cfg.api_base_url     = ([string]$parsed.api_base_url).TrimEnd('/') }
+        if ($parsed.launch_mode)      { $cfg.launch_mode      = [string]$parsed.launch_mode }
+        if ($parsed.poll_interval_ms) { $cfg.poll_interval_ms = [int]$parsed.poll_interval_ms }
     } catch {}
 }
 
@@ -580,6 +583,32 @@ function Notify-BackendClosed {
     }
 }
 
+function Notify-BackendAutoDisconnected {
+    if ($script:sessionClosed) { return }
+    $script:sessionClosed = $true
+    if ($cfg.api_base_url -and $cfg.session_id -and $cfg.token) {
+        try {
+            $url = "$($cfg.api_base_url)/agents/support-overlay/client/$($cfg.session_id)/"
+            $body = (@{ token = $cfg.token; action = "close_by_disconnect" } | ConvertTo-Json -Compress)
+            Invoke-RestMethod -Uri $url -Method Post -ContentType "application/json; charset=utf-8" -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 3 | Out-Null
+        } catch {}
+    }
+}
+
+function Test-LocalMeshKvmActive {
+    try {
+        $meshProcs = @(Get-Process -Name "MeshAgent*" -ErrorAction SilentlyContinue)
+        if ($meshProcs.Count -gt 1) { return $true }
+        foreach ($mp in $meshProcs) {
+            if ($mp.SessionId -gt 0) { return $true }
+        }
+    } catch {}
+    return $false
+}
+
+$script:sawLocalKvm = Test-LocalMeshKvmActive
+$script:noLocalKvmStreak = 0
+
 function Send-UserChatMessage {
     $txt = $ChatInput.Text.Trim()
     if (-not $txt) { return }
@@ -849,17 +878,34 @@ $clockTimer.Add_Tick({
 })
 $clockTimer.Start()
 
-# Session polling timer (sync chat messages & auto-close when technician closes Take Control)
+# Session polling timer (sync chat messages, watch local Mesh KVM session, & auto-close on disconnect)
 $pollTimer = New-Object System.Windows.Threading.DispatcherTimer
-$pollTimer.Interval = [TimeSpan]::FromMilliseconds([Math]::Max(1500, [int]$cfg.poll_interval_ms))
+$pollTimer.Interval = [TimeSpan]::FromMilliseconds([Math]::Max(1200, [int]$cfg.poll_interval_ms))
 $pollTimer.Add_Tick({
+    # Layer 2 local watchdog: when MeshCentral Desktop (KVM) disconnects on Windows,
+    # MeshAgent terminates its interactive KVM child process (SessionId > 0).
+    $kvmNow = Test-LocalMeshKvmActive
+    if ($kvmNow) {
+        $script:sawLocalKvm = $true
+        $script:noLocalKvmStreak = 0
+    } elseif ($script:sawLocalKvm) {
+        $script:noLocalKvmStreak++
+        if ($script:noLocalKvmStreak -ge 3) {
+            Notify-BackendAutoDisconnected
+            $pollTimer.Stop()
+            $clockTimer.Stop()
+            $win.Close()
+            return
+        }
+    }
+
     if (-not ($cfg.api_base_url -and $cfg.session_id -and $cfg.token)) { return }
     try {
         $qToken = [System.Uri]::EscapeDataString($cfg.token)
         $url = "$($cfg.api_base_url)/agents/support-overlay/client/$($cfg.session_id)/?token=$qToken&since=$($script:lastMsgId)"
         $res = Invoke-RestMethod -Uri $url -Method Get -TimeoutSec 4
         if ($res) {
-            if ($res.status -eq "closed") {
+            if ($res.status -eq "closed" -or $res.status -eq "disconnected_by_user") {
                 $script:sessionClosed = $true
                 $pollTimer.Stop()
                 $clockTimer.Stop()
@@ -892,9 +938,7 @@ $pollTimer.Add_Tick({
         }
     } catch {}
 })
-if ($cfg.api_base_url -and $cfg.session_id -and $cfg.token) {
-    $pollTimer.Start()
-}
+$pollTimer.Start()
 
 $win.Add_ContentRendered({
     Position-BottomRight

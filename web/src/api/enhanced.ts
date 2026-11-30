@@ -838,16 +838,21 @@ export interface SupportOverlaySession {
   brand_name?: string;
   org_name?: string;
   technician?: string;
-  status: "active" | "closed" | "disconnected_by_user" | "unsupported";
+  mode?: "auto" | "manual";
+  status: "active" | "idle" | "closed" | "disconnected_by_user" | "unsupported";
   started_at?: string;
   dispatched?: boolean;
+  auto_launched?: boolean;
+  close_reason?: string;
+  desktop_connected?: boolean;
+  mesh_desktop_authoritative?: boolean;
   message?: string;
   messages: SupportOverlayMessage[];
 }
 
 export async function launchSupportOverlay(
   agentId: string,
-  options?: { async?: boolean; brand_name?: string; org_name?: string },
+  options?: { async?: boolean; brand_name?: string; org_name?: string; mode?: "auto" | "manual" },
 ): Promise<SupportOverlaySession> {
   const { data } = await axios.post(`/agents/${agentId}/support-overlay/`, {
     action: "launch",
@@ -859,8 +864,38 @@ export async function launchSupportOverlay(
     brand_name: data?.brand_name || "Suporte CRD",
     org_name: data?.org_name || "TI CRD MEDICINA DIAGNÓSTICA",
     technician: data?.technician || "",
+    mode: data?.mode || "manual",
     dispatched: Boolean(data?.dispatched),
     message: data?.message || "",
+    messages: Array.isArray(data?.messages) ? data.messages : [],
+  };
+}
+
+export async function syncSupportOverlay(
+  agentId: string,
+  sessionId = "",
+  since = 0,
+  options?: { auto_launch?: boolean; auto_close?: boolean },
+): Promise<SupportOverlaySession> {
+  const { data } = await axios.post(`/agents/${agentId}/support-overlay/`, {
+    action: "sync",
+    session_id: sessionId,
+    since,
+    auto_launch: options?.auto_launch ?? true,
+    auto_close: options?.auto_close ?? true,
+  });
+  return {
+    session_id: data?.session_id || "",
+    status: data?.status || "idle",
+    brand_name: data?.brand_name || "Suporte CRD",
+    org_name: data?.org_name || "TI CRD MEDICINA DIAGNÓSTICA",
+    technician: data?.technician || "",
+    mode: data?.mode,
+    dispatched: Boolean(data?.dispatched),
+    auto_launched: Boolean(data?.auto_launched),
+    close_reason: data?.close_reason || "",
+    desktop_connected: Boolean(data?.desktop_connected),
+    mesh_desktop_authoritative: Boolean(data?.mesh_desktop_authoritative),
     messages: Array.isArray(data?.messages) ? data.messages : [],
   };
 }

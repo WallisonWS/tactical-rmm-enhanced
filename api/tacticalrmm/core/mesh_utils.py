@@ -227,6 +227,28 @@ def _find_node_in_nodes_map(nodes_map: Any, target_node_id: str) -> dict[str, An
     return None
 
 
+def _count_active_sessions_map(raw: Any) -> int:
+    if not isinstance(raw, dict):
+        return 0
+    total = 0
+    for val in raw.values():
+        try:
+            iv = int(val or 0)
+            if iv > 0:
+                total += iv
+        except (TypeError, ValueError):
+            if val:
+                total += 1
+    return total
+
+
+def _extract_desktop_sessions(node: dict[str, Any]) -> tuple[dict[str, Any], int, bool]:
+    sessions = node.get("sessions") if isinstance(node.get("sessions"), dict) else {}
+    kvm_raw = sessions.get("kvm") if isinstance(sessions.get("kvm"), dict) else {}
+    kvm_count = _count_active_sessions_map(kvm_raw)
+    return kvm_raw, kvm_count, kvm_count > 0
+
+
 async def a_get_mesh_node_live_state(
     uri: str,
     hex_node_id: str,
@@ -240,13 +262,17 @@ async def a_get_mesh_node_live_state(
 ) -> dict[str, Any]:
     """
     Query MeshCentral over a single fast WebSocket for node registration, live agent
-    connectivity (`conn`), and optional synchronous user permission grant.
+    connectivity (`conn`), active KVM desktop sessions (`sessions.kvm`), and optional
+    synchronous user permission grant.
     """
     state: dict[str, Any] = {
         "mesh_reachable": False,
         "node_found": False,
         "mesh_connected": False,
         "conn": 0,
+        "desktop_connected": False,
+        "desktop_session_count": 0,
+        "kvm_sessions": {},
         "user_linked": False,
         "rights_synced": False,
     }
@@ -279,6 +305,10 @@ async def a_get_mesh_node_live_state(
                 conn_val = 0
             state["conn"] = conn_val
             state["mesh_connected"] = bool(conn_val & 1)
+            kvm_map, kvm_count, desktop_connected = _extract_desktop_sessions(node)
+            state["kvm_sessions"] = kvm_map
+            state["desktop_session_count"] = kvm_count
+            state["desktop_connected"] = desktop_connected
 
             links = node.get("links") if isinstance(node.get("links"), dict) else {}
             if mesh_user_id:
@@ -441,3 +471,74 @@ def poll_mesh_node_connected(
             poll_interval_s=poll_interval_s,
         )
     )
+
+
+async def a_get_mesh_node_desktop_state(
+    uri: str,
+    hex_node_id: str,
+    *,
+    open_timeout: float = 2.0,
+) -> dict[str, Any]:
+    """
+    Ultra-fast single-node MeshCentral query checking whether an interactive KVM desktop
+    session (`sessions.kvm`) is currently connected for `hex_node_id`.
+    """
+    state: dict[str, Any] = {
+        "mesh_reachable": False,
+        "node_found": False,
+        "mesh_connected": False,
+        "desktop_connected": False,
+        "desktop_session_count": 0,
+    }
+    if not uri or not hex_node_id or hex_node_id == "error":
+        return state
+
+    target_node_id = (
+        hex_node_id if hex_node_id.startswith("node//") else f"node//{hex_node_id}"
+    )
+
+    try:
+        async with websockets.connect(
+            uri,
+            max_size=TRMM_WS_MAX_SIZE,
+            open_timeout=open_timeout,
+            close_timeout=1.5,
+            ping_interval=20,
+        ) as ws:
+            state["mesh_reachable"] = True
+            await ws.send(
+                json.dumps(
+                    {
+                        "action": "nodes",
+                        "id": target_node_id,
+                        "responseid": "meshctrl",
+                    }
+                )
+            )
+            nodes_resp = await _ws_recv_action(ws, "nodes", timeout_s=3.0)
+            node = _find_node_in_nodes_map(nodes_resp.get("nodes"), target_node_id)
+            if not node:
+                # Fallback for older MeshCentral builds or non-default domain prefixes
+                await ws.send(json.dumps({"action": "nodes", "responseid": "meshctrl"}))
+                nodes_resp = await _ws_recv_action(ws, "nodes", timeout_s=3.5)
+                node = _find_node_in_nodes_map(nodes_resp.get("nodes"), target_node_id)
+            if not node:
+                return state
+
+            state["node_found"] = True
+            try:
+                conn_val = int(node.get("conn") or 0)
+            except (TypeError, ValueError):
+                conn_val = 0
+            state["mesh_connected"] = bool(conn_val & 1)
+            _, kvm_count, desktop_connected = _extract_desktop_sessions(node)
+            state["desktop_session_count"] = kvm_count
+            state["desktop_connected"] = desktop_connected
+            return state
+    except Exception as exc:
+        logger.debug(f"Live Mesh desktop session query failed for {target_node_id}: {exc}")
+        return state
+
+
+def get_mesh_node_desktop_state(uri: str, hex_node_id: str) -> dict[str, Any]:
+    return asyncio.run(a_get_mesh_node_desktop_state(uri, hex_node_id))

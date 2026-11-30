@@ -25,8 +25,32 @@ from agents.support_overlay import (
     touch_support_overlay_heartbeat,
     verify_session_token,
 )
+from core.mesh_utils import get_mesh_node_desktop_state
+from core.utils import get_mesh_ws_url
 from tacticalrmm.constants import AgentPlat
 from tacticalrmm.helpers import notify_error
+
+
+def _query_agent_mesh_desktop_state(agent) -> dict:
+    if not agent.mesh_node_id or agent.hex_mesh_node_id == "error":
+        return {
+            "mesh_reachable": False,
+            "node_found": False,
+            "mesh_connected": False,
+            "desktop_connected": False,
+            "desktop_session_count": 0,
+        }
+    try:
+        uri = get_mesh_ws_url()
+        return get_mesh_node_desktop_state(uri, agent.hex_mesh_node_id)
+    except Exception:
+        return {
+            "mesh_reachable": False,
+            "node_found": False,
+            "mesh_connected": False,
+            "desktop_connected": False,
+            "desktop_session_count": 0,
+        }
 
 
 class AgentSupportOverlayView(APIView):
@@ -69,12 +93,14 @@ class AgentSupportOverlayView(APIView):
             api_base_url = resolve_api_base_url(request)
             brand_name = str(request.data.get("brand_name") or OVERLAY_BRAND_NAME).strip() or OVERLAY_BRAND_NAME
             org_name = str(request.data.get("org_name") or OVERLAY_ORG_NAME).strip() or OVERLAY_ORG_NAME
+            req_mode = str(request.data.get("mode") or "manual").strip().lower()
             session = create_support_overlay_session(
                 agent=agent,
                 technician=request.user.username,
                 api_base_url=api_base_url,
                 brand_name=brand_name,
                 org_name=org_name,
+                mode=req_mode,
             )
             async_mode = bool(request.data.get("async", False))
             ok = dispatch_support_overlay_to_agent(
@@ -91,6 +117,103 @@ class AgentSupportOverlayView(APIView):
                 else f"Não foi possível enviar o atalho para {agent.hostname} neste momento."
             )
             return Response(payload)
+
+        if action == "sync":
+            try:
+                since_id = int(request.data.get("since") or 0)
+            except (TypeError, ValueError):
+                since_id = 0
+            auto_launch = bool(request.data.get("auto_launch", True))
+            auto_close = bool(request.data.get("auto_close", True))
+
+            mesh_state = _query_agent_mesh_desktop_state(agent)
+            authoritative = bool(mesh_state.get("mesh_reachable") and mesh_state.get("node_found"))
+            desktop_connected = bool(mesh_state.get("desktop_connected")) if authoritative else False
+
+            sess = (
+                get_support_overlay_session(session_id)
+                if session_id
+                else get_active_session_for_agent(agent.agent_id)
+            )
+            if sess and sess.get("status") == "disconnected_by_user":
+                payload = serialize_session_for_tech(sess, since_id=since_id)
+                payload["desktop_connected"] = desktop_connected
+                payload["mesh_desktop_authoritative"] = authoritative
+                return Response(payload)
+
+            if sess and sess.get("status") == "active":
+                if authoritative and not desktop_connected:
+                    should_close = auto_close and (
+                        sess.get("mode", "auto") == "auto" or bool(sess.get("saw_desktop_connected"))
+                    )
+                    if should_close:
+                        close_support_overlay_session(
+                            session_id=sess["session_id"],
+                            agent=agent,
+                            send_kill=True,
+                            new_status="closed",
+                        )
+                        return Response(
+                            {
+                                "session_id": "",
+                                "status": "closed",
+                                "close_reason": "mesh_disconnected",
+                                "desktop_connected": False,
+                                "mesh_desktop_authoritative": True,
+                                "messages": [],
+                            }
+                        )
+
+                hb = touch_support_overlay_heartbeat(
+                    sess["session_id"],
+                    since_id=since_id,
+                    mark_desktop_seen=bool(authoritative and desktop_connected),
+                )
+                if not hb:
+                    return Response(
+                        {
+                            "session_id": "",
+                            "status": "closed",
+                            "desktop_connected": desktop_connected,
+                            "mesh_desktop_authoritative": authoritative,
+                            "messages": [],
+                        }
+                    )
+                hb["desktop_connected"] = desktop_connected
+                hb["mesh_desktop_authoritative"] = authoritative
+                return Response(hb)
+
+            # No active overlay session right now: auto-launch immediately when Mesh Desktop connects
+            if authoritative and desktop_connected and auto_launch and agent.plat == AgentPlat.WINDOWS:
+                api_base_url = resolve_api_base_url(request)
+                new_sess = create_support_overlay_session(
+                    agent=agent,
+                    technician=request.user.username,
+                    api_base_url=api_base_url,
+                    mode="auto",
+                )
+                ok = dispatch_support_overlay_to_agent(
+                    agent=agent,
+                    session=new_sess,
+                    api_base_url=api_base_url,
+                    async_mode=True,
+                )
+                payload = serialize_session_for_tech(new_sess)
+                payload["dispatched"] = ok
+                payload["auto_launched"] = True
+                payload["desktop_connected"] = True
+                payload["mesh_desktop_authoritative"] = True
+                return Response(payload)
+
+            return Response(
+                {
+                    "session_id": "",
+                    "status": "idle",
+                    "desktop_connected": desktop_connected,
+                    "mesh_desktop_authoritative": authoritative,
+                    "messages": [],
+                }
+            )
 
         if action == "heartbeat":
             try:
@@ -170,6 +293,16 @@ class SupportOverlayClientView(APIView):
                     new_status="disconnected_by_user",
                 )
             return Response({"status": "disconnected_by_user"})
+
+        if action == "close_by_disconnect":
+            with suppress(Exception):
+                close_support_overlay_session(
+                    session_id=session_id,
+                    agent=None,
+                    send_kill=False,
+                    new_status="closed",
+                )
+            return Response({"status": "closed"})
 
         if action == "send_message":
             text = str(request.data.get("text") or "").strip()

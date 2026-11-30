@@ -1120,6 +1120,8 @@ def ensure_agent_mesh_connection(
         "mesh_reachable": False,
         "mesh_node_found": False,
         "mesh_connected": False,
+        "desktop_connected": False,
+        "desktop_session_count": 0,
         "mesh_service_status": "Unknown",
         "mesh_pause_mode": "",
         "mesh_binary_exists": None,
@@ -1169,6 +1171,8 @@ def ensure_agent_mesh_connection(
     result["mesh_reachable"] = bool(mesh_state.get("mesh_reachable"))
     result["mesh_node_found"] = bool(mesh_state.get("node_found"))
     result["mesh_connected"] = bool(mesh_state.get("mesh_connected"))
+    result["desktop_connected"] = bool(mesh_state.get("desktop_connected"))
+    result["desktop_session_count"] = int(mesh_state.get("desktop_session_count") or 0)
     result["rights_synced"] = bool(mesh_state.get("rights_synced"))
 
     # If MeshCentral already confirms active connection, perform a single quick NATS ping for accurate status

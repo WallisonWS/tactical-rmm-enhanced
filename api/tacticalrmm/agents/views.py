@@ -635,25 +635,40 @@ class AgentMeshCentral(APIView):
         ):
             with suppress(Exception):
                 from agents.support_overlay import (
+                    close_support_overlay_session,
                     create_support_overlay_session,
                     dispatch_support_overlay_to_agent,
+                    get_active_session_for_agent,
                     resolve_api_base_url,
                     serialize_session_for_tech,
                 )
 
-                api_base = resolve_api_base_url(request)
-                created_sess = create_support_overlay_session(
-                    agent=agent,
-                    technician=request.user.username,
-                    api_base_url=api_base,
-                )
-                dispatch_support_overlay_to_agent(
-                    agent=agent,
-                    session=created_sess,
-                    api_base_url=api_base,
-                    async_mode=True,
-                )
-                support_session = serialize_session_for_tech(created_sess)
+                if conn_info.get("desktop_connected"):
+                    api_base = resolve_api_base_url(request)
+                    created_sess = create_support_overlay_session(
+                        agent=agent,
+                        technician=request.user.username,
+                        api_base_url=api_base,
+                        mode="auto",
+                    )
+                    dispatch_support_overlay_to_agent(
+                        agent=agent,
+                        session=created_sess,
+                        api_base_url=api_base,
+                        async_mode=True,
+                    )
+                    support_session = serialize_session_for_tech(created_sess)
+                elif conn_info.get("mesh_reachable") and conn_info.get("mesh_node_found"):
+                    # Desktop is not connected yet (waiting for technician to click 'Conectar'):
+                    # ensure no stale auto-launched widget remains open from a prior session.
+                    stale = get_active_session_for_agent(agent.agent_id)
+                    if stale and (stale.get("mode", "auto") == "auto" or stale.get("saw_desktop_connected")):
+                        close_support_overlay_session(
+                            session_id=stale["session_id"],
+                            agent=agent,
+                            send_kill=True,
+                            new_status="closed",
+                        )
 
         ret = {
             "hostname": agent.hostname,
@@ -667,6 +682,7 @@ class AgentMeshCentral(APIView):
             "mesh_reachable": conn_info["mesh_reachable"],
             "mesh_node_found": conn_info["mesh_node_found"],
             "mesh_connected": conn_info["mesh_connected"],
+            "desktop_connected": conn_info.get("desktop_connected", False),
             "mesh_service_status": conn_info["mesh_service_status"],
             "mesh_pause_mode": effective_pause_mode,
             "mesh_pause_info": existing_pause,

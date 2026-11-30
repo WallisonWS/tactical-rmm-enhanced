@@ -285,7 +285,13 @@
             <div>
               <div class="text-subtitle2 text-weight-bold" style="line-height: 1.15">Suporte CRD — Chat</div>
               <div class="text-caption" style="font-size: 10.5px; color: #99DDC8">
-                {{ overlayActive ? `Atalho ativo em ${agentHostname || "PC remoto"}` : "Atalho fechado no PC" }}
+                {{
+                  overlayActive
+                    ? `Atalho ativo em ${agentHostname || "PC remoto"}`
+                    : overlayDesktopConnected
+                      ? "Tela conectada (atalho oculto)"
+                      : "Aguardando clicar em Conectar"
+                }}
               </div>
             </div>
           </div>
@@ -385,7 +391,7 @@ import {
   controlAgentMeshPause,
   resolveFirstReachableHost,
   launchSupportOverlay,
-  heartbeatSupportOverlay,
+  syncSupportOverlay,
   sendSupportOverlayChat,
   closeSupportOverlay,
 } from "@/api/enhanced";
@@ -416,6 +422,7 @@ export default {
     // Suporte CRD floating overlay & live chat state
     const overlaySessionId = ref("");
     const overlayActive = ref(false);
+    const overlayDesktopConnected = ref(false);
     const overlayBusy = ref(false);
     const overlaySending = ref(false);
     const showOverlayChat = ref(false);
@@ -425,6 +432,8 @@ export default {
     const chatScrollRef = ref(null);
     let overlayLastMsgId = 0;
     let overlayPollTimer = null;
+    let overlaySyncInFlight = false;
+    let suppressAutoLaunchUntilDisconnect = false;
     let didCloseOverlayOnExit = false;
 
     function stopOverlayPolling() {
@@ -459,42 +468,70 @@ export default {
       if (showOverlayChat.value) scrollOverlayChatBottom();
     }
 
-    function startOverlayPolling() {
-      stopOverlayPolling();
-      if (!overlaySessionId.value) return;
-      overlayPollTimer = setInterval(async () => {
-        if (!overlaySessionId.value || !overlayActive.value) return;
-        try {
-          const res = await heartbeatSupportOverlay(
-            String(params.agent_id),
-            overlaySessionId.value,
-            overlayLastMsgId,
-          );
-          if (res.status === "disconnected_by_user") {
-            overlayActive.value = false;
-            didCloseOverlayOnExit = true;
-            stopOverlayPolling();
-            control.value = "";
-            meshConnected.value = false;
-            forceShowIframe.value = false;
-            diagnosticReason.value =
-              "Sessão encerrada pelo botão × do atalho Suporte CRD no computador remoto. Clique em 'Testar e Reconectar' para iniciar uma nova sessão.";
-            notifyWarning(`Sessão encerrada pelo atalho Suporte CRD em ${agentHostname.value || "computador remoto"}.`);
-            return;
-          }
-          if (res.status !== "active") {
-            overlayActive.value = false;
-            stopOverlayPolling();
-            return;
-          }
-          appendOverlayMessages(res.messages);
-        } catch {
-          // ignore transient poll errors
+    async function runOverlaySyncTick() {
+      if (overlaySyncInFlight) return;
+      if (agentPlat.value !== "windows") return;
+      if (!control.value && !overlayActive.value) return;
+      if (meshConnected.value === false && !forceShowIframe.value && !overlayActive.value) return;
+      overlaySyncInFlight = true;
+      try {
+        const res = await syncSupportOverlay(
+          String(params.agent_id),
+          overlaySessionId.value,
+          overlayLastMsgId,
+          {
+            auto_launch: !suppressAutoLaunchUntilDisconnect,
+            auto_close: true,
+          },
+        );
+        overlayDesktopConnected.value = Boolean(res.desktop_connected);
+        if (res.mesh_desktop_authoritative && !res.desktop_connected) {
+          suppressAutoLaunchUntilDisconnect = false;
         }
-      }, 2500);
+        if (res.status === "disconnected_by_user") {
+          overlayActive.value = false;
+          overlaySessionId.value = "";
+          didCloseOverlayOnExit = true;
+          stopOverlayPolling();
+          control.value = "";
+          meshConnected.value = false;
+          forceShowIframe.value = false;
+          diagnosticReason.value =
+            "Sessão encerrada pelo botão × do atalho Suporte CRD no computador remoto. Clique em 'Testar e Reconectar' para iniciar uma nova sessão.";
+          notifyWarning(`Sessão encerrada pelo atalho Suporte CRD em ${agentHostname.value || "computador remoto"}.`);
+          return;
+        }
+        if (res.status === "active" && res.session_id) {
+          if (res.session_id !== overlaySessionId.value) {
+            attachSupportSession(res, false);
+          } else {
+            overlayActive.value = true;
+            didCloseOverlayOnExit = false;
+            appendOverlayMessages(res.messages);
+          }
+          return;
+        }
+        if (overlayActive.value) {
+          overlayActive.value = false;
+          overlaySessionId.value = "";
+          didCloseOverlayOnExit = true;
+        }
+      } catch {
+        // ignore transient sync errors
+      } finally {
+        overlaySyncInFlight = false;
+      }
     }
 
-    function attachSupportSession(sess) {
+    function startOverlayPolling() {
+      stopOverlayPolling();
+      if (agentPlat.value !== "windows") return;
+      overlayPollTimer = setInterval(() => {
+        runOverlaySyncTick();
+      }, 1800);
+    }
+
+    function attachSupportSession(sess, restartTimer = true) {
       if (!sess || !sess.session_id) return;
       overlaySessionId.value = sess.session_id;
       overlayActive.value = sess.status === "active";
@@ -505,7 +542,7 @@ export default {
       if (Array.isArray(sess.messages) && sess.messages.length > 0) {
         appendOverlayMessages(sess.messages);
       }
-      if (overlayActive.value) {
+      if (restartTimer && !overlayPollTimer) {
         startOverlayPolling();
       }
     }
@@ -520,8 +557,9 @@ export default {
 
     async function relaunchSupportOverlay() {
       overlayBusy.value = true;
+      suppressAutoLaunchUntilDisconnect = false;
       try {
-        const res = await launchSupportOverlay(String(params.agent_id), { async: false });
+        const res = await launchSupportOverlay(String(params.agent_id), { async: false, mode: "manual" });
         if (res.status === "unsupported") {
           notifyWarning(res.message || "Atalho Suporte CRD disponível apenas para Windows.");
           return;
@@ -538,11 +576,14 @@ export default {
     async function dismissSupportOverlay() {
       if (!overlaySessionId.value && !overlayActive.value) return;
       overlayBusy.value = true;
+      if (overlayDesktopConnected.value) {
+        suppressAutoLaunchUntilDisconnect = true;
+      }
       try {
         await closeSupportOverlay(String(params.agent_id), overlaySessionId.value, false);
         overlayActive.value = false;
+        overlaySessionId.value = "";
         didCloseOverlayOnExit = true;
-        stopOverlayPolling();
         notifySuccess("Atalho Suporte CRD fechado no computador remoto.");
       } catch {
         notifyError("Falha ao fechar o atalho Suporte CRD.");
@@ -555,9 +596,10 @@ export default {
       const txt = String(overlayChatInput.value || "").trim();
       if (!txt) return;
       overlaySending.value = true;
+      suppressAutoLaunchUntilDisconnect = false;
       try {
         if (!overlaySessionId.value || !overlayActive.value) {
-          const launched = await launchSupportOverlay(String(params.agent_id), { async: false });
+          const launched = await launchSupportOverlay(String(params.agent_id), { async: false, mode: "manual" });
           attachSupportSession(launched);
         }
         const res = await sendSupportOverlayChat(String(params.agent_id), overlaySessionId.value, txt);
@@ -667,6 +709,7 @@ export default {
     async function getMeshURLs(options = {}) {
       const forceWake = Boolean(options && options.forceWake);
       didPauseOnExit = false;
+      suppressAutoLaunchUntilDisconnect = false;
       loadingConn.value = true;
       forceShowIframe.value = false;
       $q.loading.show({
@@ -691,12 +734,19 @@ export default {
         agentPlat.value = data.plat || "windows";
         natsOnline.value = typeof data.nats_online === "boolean" ? data.nats_online : null;
         meshConnected.value = typeof data.mesh_connected === "boolean" ? data.mesh_connected : null;
+        overlayDesktopConnected.value = Boolean(data.desktop_connected);
         meshServiceStatus.value = data.mesh_service_status || "";
         meshPauseMode.value = data.mesh_pause_mode || "";
         meshPauseNote.value = data.mesh_pause_info?.note || "";
         diagnosticReason.value = data.diagnostic_reason || "";
         if (data.support_session && data.support_session.session_id) {
           attachSupportSession(data.support_session);
+        } else {
+          overlayActive.value = false;
+          overlaySessionId.value = "";
+        }
+        if (agentPlat.value === "windows" && control.value) {
+          startOverlayPolling();
         }
         if (forceWake && data.mesh_pause_mode === "permanent") {
           returnToPermanentOnExit.value = true;
@@ -727,10 +777,14 @@ export default {
               status.value = retried.status;
               natsOnline.value = typeof retried.nats_online === "boolean" ? retried.nats_online : null;
               meshConnected.value = typeof retried.mesh_connected === "boolean" ? retried.mesh_connected : null;
+              overlayDesktopConnected.value = Boolean(retried.desktop_connected);
               meshServiceStatus.value = retried.mesh_service_status || "";
               diagnosticReason.value = retried.diagnostic_reason || "";
               if (retried.support_session && retried.support_session.session_id) {
                 attachSupportSession(retried.support_session);
+              }
+              if (agentPlat.value === "windows" && control.value && meshConnected.value !== false) {
+                startOverlayPolling();
               }
               iframeKey.value += 1;
             }
@@ -841,6 +895,8 @@ export default {
         if (overlaySessionId.value && overlayActive.value) {
           closeSupportOverlay(String(params.agent_id), overlaySessionId.value, false).catch(() => {});
           overlayActive.value = false;
+          overlaySessionId.value = "";
+          overlayDesktopConnected.value = false;
           didCloseOverlayOnExit = true;
           stopOverlayPolling();
         }
@@ -866,6 +922,8 @@ export default {
         if (overlaySessionId.value && overlayActive.value) {
           closeSupportOverlay(String(params.agent_id), overlaySessionId.value, false).catch(() => {});
           overlayActive.value = false;
+          overlaySessionId.value = "";
+          overlayDesktopConnected.value = false;
           didCloseOverlayOnExit = true;
           stopOverlayPolling();
         }
@@ -927,6 +985,7 @@ export default {
       agentPlat,
       agentHostname,
       overlayActive,
+      overlayDesktopConnected,
       overlayBusy,
       overlaySending,
       showOverlayChat,
