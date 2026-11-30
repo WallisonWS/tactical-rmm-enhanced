@@ -180,8 +180,12 @@ CORS_EXPOSE_HEADERS = tuple(
         [
             *_cors_expose_headers,
             "content-range",
+            "content-disposition",
             "x-chunk-start",
             "x-chunk-end",
+            "x-frame-seq",
+            "x-screen-width",
+            "x-screen-height",
         ]
     )
 )

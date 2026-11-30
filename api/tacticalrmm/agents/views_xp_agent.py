@@ -16,7 +16,7 @@ from rest_framework.views import APIView
 
 from accounts.models import User
 from agents.models import Agent
-from agents.permissions import AgentPerms, MeshPerms
+from agents.permissions import InstallAgentPerms, MeshPerms
 from agents.support_overlay import resolve_api_base_url
 from agents.xp_agent import (
     XP_AGENT_VERSION,
@@ -81,7 +81,7 @@ def _authenticate_xp_agent(request, agent_id: str) -> Agent | None:
 class XPInstallerView(APIView):
     """Technician endpoint: checks XP binary readiness & generates ready-to-use USB pen-drive ZIP."""
 
-    permission_classes = [IsAuthenticated, AgentPerms]
+    permission_classes = [IsAuthenticated, InstallAgentPerms]
 
     def get(self, request):
         bin_path = resolve_xp_binary_path()

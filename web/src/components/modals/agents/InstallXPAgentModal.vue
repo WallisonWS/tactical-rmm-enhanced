@@ -216,8 +216,27 @@ async function generateZip() {
     });
     notifySuccess(`Pacote ${fname} baixado! Copie para o pen drive e execute Instalar_Suporte_CRD_XP.bat no Windows XP.`);
   } catch (e: unknown) {
-    const errObj = e as { response?: { data?: string } };
-    notifyError(errObj?.response?.data || "Falha ao gerar o pacote instalador Windows XP.");
+    const errObj = e as { response?: { data?: unknown } };
+    let msg = "Falha ao gerar o pacote instalador Windows XP.";
+    const raw = errObj?.response?.data;
+    if (raw instanceof Blob) {
+      try {
+        const txt = await raw.text();
+        if (txt && !txt.trim().startsWith("<")) {
+          try {
+            const parsed = JSON.parse(txt);
+            msg = String(parsed?.detail || parsed || txt);
+          } catch {
+            msg = txt.slice(0, 260);
+          }
+        }
+      } catch {
+        // ignore blob read error
+      }
+    } else if (typeof raw === "string" && raw.trim()) {
+      msg = raw;
+    }
+    notifyError(msg);
   } finally {
     downloading.value = false;
   }
