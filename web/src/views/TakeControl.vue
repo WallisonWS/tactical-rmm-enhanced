@@ -46,21 +46,21 @@
               style="width: 8px; height: 8px; border-radius: 50%; display: inline-block"
               :style="{ background: overlayActive ? '#95BF74' : '#94a3b8' }"
             />
-            <q-icon name="support_agent" size="15px" style="color: #99DDC8" />
-            <span class="text-weight-bold">Suporte CRD</span>
+            <q-icon name="forum" size="14px" style="color: #99DDC8" />
+            <span class="text-weight-bold">Chat Suporte CRD</span>
             <q-badge v-if="overlayUnreadCount > 0" color="positive" text-color="white" rounded>
               {{ overlayUnreadCount }}
             </q-badge>
           </div>
         </template>
-        <q-list dense dark style="min-width: 255px; background: #283F3B">
+        <q-list dense dark style="min-width: 265px; background: #283F3B">
           <q-item clickable v-close-popup @click="toggleOverlayChat">
             <q-item-section avatar>
               <q-icon name="forum" style="color: #99DDC8" />
             </q-item-section>
             <q-item-section>
-              <q-item-label>{{ showOverlayChat ? "Ocultar Chat" : "Abrir Chat Suporte CRD" }}</q-item-label>
-              <q-item-label caption style="color: #CFE0DC">Conversa ao vivo com o canto da tela do PC</q-item-label>
+              <q-item-label>{{ showOverlayChat ? "Ocultar Chat ao Vivo" : "Abrir Chat ao Vivo" }}</q-item-label>
+              <q-item-label caption style="color: #CFE0DC">Conversar direto com o cliente do outro lado</q-item-label>
             </q-item-section>
           </q-item>
           <q-item clickable v-close-popup @click="relaunchSupportOverlay">
@@ -75,11 +75,11 @@
           <q-separator dark />
           <q-item clickable v-close-popup @click="dismissSupportOverlay">
             <q-item-section avatar>
-              <q-icon name="close" color="red-3" />
+              <q-icon name="visibility_off" color="red-3" />
             </q-item-section>
             <q-item-section>
-              <q-item-label>Fechar Atalho no PC</q-item-label>
-              <q-item-label caption style="color: #CFE0DC">Encerra o widget Suporte CRD agora</q-item-label>
+              <q-item-label>Ocultar Atalho no PC</q-item-label>
+              <q-item-label caption style="color: #CFE0DC">Esconde o atalho (volta ao reconectar)</q-item-label>
             </q-item-section>
           </q-item>
         </q-list>
@@ -259,38 +259,46 @@
         </div>
       </div>
 
-      <!-- Floating Suporte CRD Live Chat Drawer (matching the remote Windows corner widget palette) -->
+      <!-- Floating Suporte CRD Live Chat Drawer (docked bottom-left so it never overlaps the remote bottom-right widget) -->
       <div
         v-if="showOverlayChat"
-        class="column no-wrap shadow-10"
+        class="column no-wrap shadow-14"
         style="
           position: fixed;
-          right: 16px;
+          left: 16px;
           bottom: 16px;
-          width: 320px;
-          max-height: 410px;
+          width: 356px;
+          max-height: 460px;
           z-index: 3500;
-          border-radius: 10px;
+          border-radius: 12px;
           overflow: hidden;
-          border: 1px solid #3C504D;
+          border: 1px solid #354C48;
           background: #FFFFFF;
         "
       >
         <div
           class="row items-center justify-between q-px-sm q-py-xs"
-          style="background: #283F3B; color: #FFFFFF; border-bottom: 3px solid #659B5E"
+          style="
+            background: linear-gradient(180deg, #1E332F 0%, #283F3B 100%);
+            color: #FFFFFF;
+          "
         >
           <div class="row items-center no-wrap" style="gap: 8px">
-            <q-icon name="support_agent" size="18px" style="color: #99DDC8" />
+            <div
+              class="row flex-center"
+              style="width: 28px; height: 28px; border-radius: 8px; background: #182A26; border: 1px solid #99DDC8"
+            >
+              <q-icon name="forum" size="16px" style="color: #99DDC8" />
+            </div>
             <div>
-              <div class="text-subtitle2 text-weight-bold" style="line-height: 1.15">Suporte CRD — Chat</div>
+              <div class="text-subtitle2 text-weight-bold" style="line-height: 1.15">Chat ao Vivo — Suporte CRD</div>
               <div class="text-caption" style="font-size: 10.5px; color: #99DDC8">
                 {{
                   overlayActive
-                    ? `Atalho ativo em ${agentHostname || "PC remoto"}`
+                    ? `Conectado com ${agentHostname || "PC remoto"}`
                     : overlayDesktopConnected
                       ? "Tela conectada (atalho oculto)"
-                      : "Aguardando clicar em Conectar"
+                      : `Pronto em standby • ${agentHostname || "PC remoto"}`
                 }}
               </div>
             </div>
@@ -306,19 +314,20 @@
               style="color: #95BF74"
               @click="relaunchSupportOverlay"
             >
-              <q-tooltip>Reexibir Atalho Suporte CRD no PC</q-tooltip>
+              <q-tooltip>Exibir Atalho Suporte CRD no PC</q-tooltip>
             </q-btn>
             <q-btn dense flat round size="xs" icon="close" style="color: #99DDC8" @click="showOverlayChat = false" />
           </div>
         </div>
+        <div style="height: 3px; background: linear-gradient(90deg, #99DDC8 0%, #95BF74 50%, #659B5E 100%)" />
 
         <div
           ref="chatScrollRef"
           class="col q-pa-sm"
-          style="background: #F2F2F2; overflow-y: auto; min-height: 190px; max-height: 260px"
+          style="background: #F4F8F6; overflow-y: auto; min-height: 205px; max-height: 270px"
         >
-          <div v-if="overlayMessages.length === 0" class="text-center q-pa-md" style="color: #5B6966; font-size: 12px">
-            Envie uma mensagem aqui — ela aparece direto no atalho <b>Suporte CRD</b> no canto da tela do usuário.
+          <div v-if="overlayMessages.length === 0" class="text-center q-pa-md" style="color: #3C504D; font-size: 12px">
+            Envie uma mensagem abaixo ou use um atalho rápido — ela aparece na hora no <b>Suporte CRD</b> da tela do usuário com alerta sonoro.
           </div>
           <div
             v-for="msg in overlayMessages"
@@ -328,7 +337,7 @@
           >
             <div
               class="q-px-sm q-py-xs"
-              style="max-width: 85%; border-radius: 8px; font-size: 12px; line-height: 1.3"
+              style="max-width: 85%; border-radius: 10px; font-size: 12.5px; line-height: 1.35"
               :style="
                 msg.sender === 'tech'
                   ? 'background: #283F3B; color: #FFFFFF'
@@ -338,24 +347,43 @@
               <div
                 class="text-weight-bold"
                 style="font-size: 10px"
-                :style="{ color: msg.sender === 'tech' ? '#99DDC8' : '#283F3B' }"
+                :style="{ color: msg.sender === 'tech' ? '#99DDC8' : '#1E332F' }"
               >
-                {{ msg.author }} • {{ msg.ts }}
+                {{ msg.sender === "tech" ? `TI (${msg.author})` : msg.author }} • {{ msg.ts }}
               </div>
               <div style="white-space: pre-wrap; word-break: break-word">{{ msg.text }}</div>
             </div>
           </div>
         </div>
 
-        <div class="row items-center no-wrap q-pa-xs" style="background: #FFFFFF; border-top: 1px solid #DCE3E0; gap: 6px">
+        <!-- Quick IT Reply Chips -->
+        <div
+          class="row q-px-xs q-pt-xs q-pb-none"
+          style="background: #FFFFFF; border-top: 1px solid #E2ECE7; gap: 4px; flex-wrap: wrap"
+        >
+          <q-btn
+            v-for="qr in quickChatReplies"
+            :key="qr"
+            dense
+            outline
+            no-caps
+            size="xs"
+            :label="qr"
+            style="color: #283F3B; border-color: #BDDAC9; background: #F4F9F6; font-size: 10.5px; padding: 1px 7px; border-radius: 12px"
+            @click="sendQuickReply(qr)"
+          />
+        </div>
+
+        <div class="row items-center no-wrap q-pa-xs" style="background: #FFFFFF; gap: 6px">
           <q-input
+            ref="chatInputRef"
             v-model="overlayChatInput"
             dense
             outlined
-            placeholder="Digite para o usuário..."
+            placeholder="Responder ao usuário..."
             class="col"
             bg-color="white"
-            input-style="color: #090C0B; font-size: 12px"
+            input-style="color: #090C0B; font-size: 12.5px"
             @keyup.enter="sendOverlayMessage"
           />
           <q-btn
@@ -366,7 +394,7 @@
             label="Enviar"
             size="sm"
             :loading="overlaySending"
-            style="background: #283F3B; color: #FFFFFF; padding: 4px 10px"
+            style="background: #283F3B; color: #FFFFFF; padding: 5px 11px; border-radius: 7px"
             @click="sendOverlayMessage"
           />
         </div>
@@ -391,6 +419,7 @@ import {
   controlAgentMeshPause,
   resolveFirstReachableHost,
   launchSupportOverlay,
+  hideSupportOverlay,
   syncSupportOverlay,
   sendSupportOverlayChat,
   closeSupportOverlay,
@@ -430,11 +459,57 @@ export default {
     const overlayMessages = ref([]);
     const overlayUnreadCount = ref(0);
     const chatScrollRef = ref(null);
+    const chatInputRef = ref(null);
+    const quickChatReplies = [
+      "Olá! Já estou verificando.",
+      "Pode testar agora?",
+      "Tudo certo! Posso encerrar?",
+    ];
     let overlayLastMsgId = 0;
+    let overlayLastChatOpenSeq = 0;
     let overlayPollTimer = null;
     let overlaySyncInFlight = false;
     let suppressAutoLaunchUntilDisconnect = false;
     let didCloseOverlayOnExit = false;
+
+    function playChatChime() {
+      try {
+        if (typeof window === "undefined") return;
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        [587.33, 880].forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(freq, now + idx * 0.09);
+          gain.gain.setValueAtTime(0.0001, now + idx * 0.09);
+          gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.09 + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.14);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + idx * 0.09);
+          osc.stop(now + idx * 0.09 + 0.15);
+        });
+        setTimeout(() => {
+          ctx.close().catch(() => {});
+        }, 450);
+      } catch {
+        // ignore Web Audio restrictions
+      }
+    }
+
+    function openOverlayChatWithFocus() {
+      showOverlayChat.value = true;
+      overlayUnreadCount.value = 0;
+      scrollOverlayChatBottom();
+      nextTick(() => {
+        if (chatInputRef.value && typeof chatInputRef.value.focus === "function") {
+          chatInputRef.value.focus();
+        }
+      });
+    }
 
     function stopOverlayPolling() {
       if (overlayPollTimer) {
@@ -461,9 +536,12 @@ export default {
           if (m.sender === "user") addedUserMsg = true;
         }
       }
-      if (addedUserMsg && !showOverlayChat.value) {
-        overlayUnreadCount.value += 1;
-        notifySuccess(`Nova mensagem no chat Suporte CRD (${agentHostname.value || "usuário"})!`);
+      if (addedUserMsg) {
+        playChatChime();
+        if (!showOverlayChat.value) {
+          openOverlayChatWithFocus();
+          notifySuccess(`Nova mensagem no chat Suporte CRD (${agentHostname.value || "usuário"})!`);
+        }
       }
       if (showOverlayChat.value) scrollOverlayChatBottom();
     }
@@ -471,8 +549,8 @@ export default {
     async function runOverlaySyncTick() {
       if (overlaySyncInFlight) return;
       if (agentPlat.value !== "windows") return;
-      if (!control.value && !overlayActive.value) return;
-      if (meshConnected.value === false && !forceShowIframe.value && !overlayActive.value) return;
+      if (!control.value && !overlayActive.value && !overlaySessionId.value) return;
+      if (meshConnected.value === false && !forceShowIframe.value && !overlayActive.value && !overlaySessionId.value) return;
       overlaySyncInFlight = true;
       try {
         const res = await syncSupportOverlay(
@@ -501,20 +579,26 @@ export default {
           notifyWarning(`Sessão encerrada pelo atalho Suporte CRD em ${agentHostname.value || "computador remoto"}.`);
           return;
         }
-        if (res.status === "active" && res.session_id) {
+        if (res.session_id && (res.status === "active" || res.status === "standby")) {
           if (res.session_id !== overlaySessionId.value) {
             attachSupportSession(res, false);
           } else {
-            overlayActive.value = true;
+            overlayActive.value = res.status === "active";
             didCloseOverlayOnExit = false;
             appendOverlayMessages(res.messages);
+          }
+          const seq = Number(res.chat_open_seq || 0);
+          if (seq > overlayLastChatOpenSeq) {
+            overlayLastChatOpenSeq = seq;
+            if (!showOverlayChat.value) {
+              playChatChime();
+              openOverlayChatWithFocus();
+            }
           }
           return;
         }
         if (overlayActive.value) {
           overlayActive.value = false;
-          overlaySessionId.value = "";
-          didCloseOverlayOnExit = true;
         }
       } catch {
         // ignore transient sync errors
@@ -528,7 +612,7 @@ export default {
       if (agentPlat.value !== "windows") return;
       overlayPollTimer = setInterval(() => {
         runOverlaySyncTick();
-      }, 1800);
+      }, 1000);
     }
 
     function attachSupportSession(sess, restartTimer = true) {
@@ -538,6 +622,7 @@ export default {
       didCloseOverlayOnExit = false;
       overlayMessages.value = [];
       overlayLastMsgId = 0;
+      overlayLastChatOpenSeq = Number(sess.chat_open_seq || 0);
       overlayUnreadCount.value = 0;
       if (Array.isArray(sess.messages) && sess.messages.length > 0) {
         appendOverlayMessages(sess.messages);
@@ -548,10 +633,10 @@ export default {
     }
 
     function toggleOverlayChat() {
-      showOverlayChat.value = !showOverlayChat.value;
       if (showOverlayChat.value) {
-        overlayUnreadCount.value = 0;
-        scrollOverlayChatBottom();
+        showOverlayChat.value = false;
+      } else {
+        openOverlayChatWithFocus();
       }
     }
 
@@ -559,12 +644,20 @@ export default {
       overlayBusy.value = true;
       suppressAutoLaunchUntilDisconnect = false;
       try {
-        const res = await launchSupportOverlay(String(params.agent_id), { async: false, mode: "manual" });
+        const res = await launchSupportOverlay(String(params.agent_id), {
+          async: false,
+          mode: "manual",
+          session_id: overlaySessionId.value || undefined,
+        });
         if (res.status === "unsupported") {
           notifyWarning(res.message || "Atalho Suporte CRD disponível apenas para Windows.");
           return;
         }
-        attachSupportSession(res);
+        if (res.session_id && res.session_id === overlaySessionId.value) {
+          overlayActive.value = true;
+        } else {
+          attachSupportSession(res);
+        }
         notifySuccess(res.message || "Atalho Suporte CRD exibido no canto da tela do computador!");
       } catch (e) {
         notifyError(e?.response?.data || "Não foi possível exibir o atalho Suporte CRD.");
@@ -580,13 +673,11 @@ export default {
         suppressAutoLaunchUntilDisconnect = true;
       }
       try {
-        await closeSupportOverlay(String(params.agent_id), overlaySessionId.value, false);
+        await hideSupportOverlay(String(params.agent_id), overlaySessionId.value);
         overlayActive.value = false;
-        overlaySessionId.value = "";
-        didCloseOverlayOnExit = true;
-        notifySuccess("Atalho Suporte CRD fechado no computador remoto.");
+        notifySuccess("Atalho Suporte CRD ocultado (voltará instantaneamente ao reconectar).");
       } catch {
-        notifyError("Falha ao fechar o atalho Suporte CRD.");
+        notifyError("Falha ao ocultar o atalho Suporte CRD.");
       } finally {
         overlayBusy.value = false;
       }
@@ -598,11 +689,12 @@ export default {
       overlaySending.value = true;
       suppressAutoLaunchUntilDisconnect = false;
       try {
-        if (!overlaySessionId.value || !overlayActive.value) {
+        if (!overlaySessionId.value) {
           const launched = await launchSupportOverlay(String(params.agent_id), { async: false, mode: "manual" });
           attachSupportSession(launched);
         }
         const res = await sendSupportOverlayChat(String(params.agent_id), overlaySessionId.value, txt);
+        overlayActive.value = true;
         overlayChatInput.value = "";
         if (res.message) {
           appendOverlayMessages([res.message]);
@@ -613,6 +705,11 @@ export default {
       } finally {
         overlaySending.value = false;
       }
+    }
+
+    async function sendQuickReply(text) {
+      overlayChatInput.value = text;
+      await sendOverlayMessage();
     }
 
     watch(autoPauseOnExit, (val) => {
@@ -631,7 +728,7 @@ export default {
 
     function handlePageHide() {
       stopOverlayPolling();
-      if (!didCloseOverlayOnExit && overlaySessionId.value && overlayActive.value) {
+      if (!didCloseOverlayOnExit && overlaySessionId.value) {
         didCloseOverlayOnExit = true;
         closeSupportOverlay(String(params.agent_id), overlaySessionId.value, true).catch(() => {});
       }
@@ -892,7 +989,7 @@ export default {
       $q.loading.show({ message: "Pausando Mesh temporariamente (Modo Banco)..." });
       try {
         const res = await controlAgentMeshPause(String(params.agent_id), "pause_mesh_temp", false);
-        if (overlaySessionId.value && overlayActive.value) {
+        if (overlaySessionId.value) {
           closeSupportOverlay(String(params.agent_id), overlaySessionId.value, false).catch(() => {});
           overlayActive.value = false;
           overlaySessionId.value = "";
@@ -919,7 +1016,7 @@ export default {
       $q.loading.show({ message: "Pausando Mesh permanentemente (Disabled / Modo Banco)..." });
       try {
         const res = await controlAgentMeshPause(String(params.agent_id), "pause_mesh_permanent", false);
-        if (overlaySessionId.value && overlayActive.value) {
+        if (overlaySessionId.value) {
           closeSupportOverlay(String(params.agent_id), overlaySessionId.value, false).catch(() => {});
           overlayActive.value = false;
           overlaySessionId.value = "";
@@ -993,6 +1090,8 @@ export default {
       overlayMessages,
       overlayUnreadCount,
       chatScrollRef,
+      chatInputRef,
+      quickChatReplies,
 
       // methods
       getMeshURLs,
@@ -1007,6 +1106,7 @@ export default {
       relaunchSupportOverlay,
       dismissSupportOverlay,
       sendOverlayMessage,
+      sendQuickReply,
     };
   },
 };

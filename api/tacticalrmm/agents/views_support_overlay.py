@@ -1,3 +1,4 @@
+import time
 from contextlib import suppress
 
 from django.shortcuts import get_object_or_404
@@ -23,6 +24,7 @@ from agents.support_overlay import (
     resolve_api_base_url,
     serialize_session_for_tech,
     touch_support_overlay_heartbeat,
+    update_support_overlay_state,
     verify_session_token,
 )
 from core.mesh_utils import get_mesh_node_desktop_state
@@ -51,6 +53,17 @@ def _query_agent_mesh_desktop_state(agent) -> dict:
             "desktop_connected": False,
             "desktop_session_count": 0,
         }
+
+
+def _is_warm_client_alive(sess: dict) -> bool:
+    now = time.time()
+    last_poll = float(sess.get("last_client_poll") or 0)
+    created_ts = float(sess.get("created_ts") or 0)
+    if last_poll and (now - last_poll) <= 12.0:
+        return True
+    if created_ts and (now - created_ts) <= 8.0:
+        return True
+    return False
 
 
 class AgentSupportOverlayView(APIView):
@@ -90,6 +103,30 @@ class AgentSupportOverlayView(APIView):
                         "message": "O atalho flutuante Suporte CRD está disponível para estações Windows.",
                     }
                 )
+            force_relaunch = bool(request.data.get("force_relaunch", False))
+            existing = (
+                get_support_overlay_session(session_id)
+                if session_id
+                else get_active_session_for_agent(agent.agent_id)
+            )
+            if (
+                not force_relaunch
+                and existing
+                and existing.get("status") in ("active", "standby")
+                and _is_warm_client_alive(existing)
+            ):
+                updated = update_support_overlay_state(
+                    existing["session_id"],
+                    new_status="active",
+                    mode="manual",
+                    suppressed=False,
+                    touch_tech=True,
+                )
+                payload = serialize_session_for_tech(updated or existing)
+                payload["dispatched"] = True
+                payload["message"] = f"Atalho '{payload['brand_name']}' exibido no canto da tela de {agent.hostname}."
+                return Response(payload)
+
             api_base_url = resolve_api_base_url(request)
             brand_name = str(request.data.get("brand_name") or OVERLAY_BRAND_NAME).strip() or OVERLAY_BRAND_NAME
             org_name = str(request.data.get("org_name") or OVERLAY_ORG_NAME).strip() or OVERLAY_ORG_NAME
@@ -101,6 +138,7 @@ class AgentSupportOverlayView(APIView):
                 brand_name=brand_name,
                 org_name=org_name,
                 mode=req_mode,
+                initial_state="active",
             )
             async_mode = bool(request.data.get("async", False))
             ok = dispatch_support_overlay_to_agent(
@@ -117,6 +155,24 @@ class AgentSupportOverlayView(APIView):
                 else f"Não foi possível enviar o atalho para {agent.hostname} neste momento."
             )
             return Response(payload)
+
+        if action == "hide":
+            target = (
+                get_support_overlay_session(session_id)
+                if session_id
+                else get_active_session_for_agent(agent.agent_id)
+            )
+            if target and target.get("status") in ("active", "standby"):
+                updated = update_support_overlay_state(
+                    target["session_id"],
+                    new_status="standby",
+                    suppressed=True,
+                    touch_tech=True,
+                )
+                payload = serialize_session_for_tech(updated or target)
+                payload["message"] = f"Atalho Suporte CRD ocultado em {agent.hostname} (pronto para reconexão)."
+                return Response(payload)
+            return Response({"status": "standby", "message": f"Atalho Suporte CRD ocultado em {agent.hostname}."})
 
         if action == "sync":
             try:
@@ -141,56 +197,64 @@ class AgentSupportOverlayView(APIView):
                 payload["mesh_desktop_authoritative"] = authoritative
                 return Response(payload)
 
-            if sess and sess.get("status") == "active":
-                if authoritative and not desktop_connected:
-                    should_close = auto_close and (
-                        sess.get("mode", "auto") == "auto" or bool(sess.get("saw_desktop_connected"))
-                    )
-                    if should_close:
-                        close_support_overlay_session(
-                            session_id=sess["session_id"],
-                            agent=agent,
-                            send_kill=True,
-                            new_status="closed",
+            if sess and sess.get("status") in ("active", "standby"):
+                sid = sess["session_id"]
+                if authoritative and desktop_connected:
+                    if sess.get("status") == "standby" and auto_launch and not sess.get("suppressed"):
+                        sess = update_support_overlay_state(
+                            sid,
+                            new_status="active",
+                            mode="auto",
+                            suppressed=False,
+                            mark_desktop_seen=True,
+                            touch_tech=True,
+                        ) or sess
+                    else:
+                        update_support_overlay_state(
+                            sid,
+                            mark_desktop_seen=True,
+                            touch_tech=True,
                         )
-                        return Response(
-                            {
-                                "session_id": "",
-                                "status": "closed",
-                                "close_reason": "mesh_disconnected",
-                                "desktop_connected": False,
-                                "mesh_desktop_authoritative": True,
-                                "messages": [],
-                            }
-                        )
-
-                hb = touch_support_overlay_heartbeat(
-                    sess["session_id"],
-                    since_id=since_id,
-                    mark_desktop_seen=bool(authoritative and desktop_connected),
-                )
-                if not hb:
-                    return Response(
-                        {
-                            "session_id": "",
-                            "status": "closed",
-                            "desktop_connected": desktop_connected,
-                            "mesh_desktop_authoritative": authoritative,
-                            "messages": [],
-                        }
+                        sess = get_support_overlay_session(sid) or sess
+                elif authoritative and not desktop_connected:
+                    should_hide = (
+                        auto_close
+                        and sess.get("status") == "active"
+                        and (sess.get("mode", "auto") == "auto" or bool(sess.get("saw_desktop_connected")))
                     )
-                hb["desktop_connected"] = desktop_connected
-                hb["mesh_desktop_authoritative"] = authoritative
-                return Response(hb)
+                    if should_hide:
+                        sess = update_support_overlay_state(
+                            sid,
+                            new_status="standby",
+                            mode="auto",
+                            suppressed=False,
+                            touch_tech=True,
+                        ) or sess
+                    else:
+                        sess = update_support_overlay_state(
+                            sid,
+                            suppressed=False,
+                            touch_tech=True,
+                        ) or sess
+                else:
+                    touch_support_overlay_heartbeat(sid, since_id=since_id)
+                    sess = get_support_overlay_session(sid) or sess
 
-            # No active overlay session right now: auto-launch immediately when Mesh Desktop connects
-            if authoritative and desktop_connected and auto_launch and agent.plat == AgentPlat.WINDOWS:
+                payload = serialize_session_for_tech(sess, since_id=since_id)
+                payload["desktop_connected"] = desktop_connected
+                payload["mesh_desktop_authoritative"] = authoritative
+                return Response(payload)
+
+            # No live overlay session yet: pre-warm standby (or active if desktop is already connected)
+            if authoritative and agent.plat == AgentPlat.WINDOWS:
                 api_base_url = resolve_api_base_url(request)
+                init_state = "active" if (desktop_connected and auto_launch) else "standby"
                 new_sess = create_support_overlay_session(
                     agent=agent,
                     technician=request.user.username,
                     api_base_url=api_base_url,
                     mode="auto",
+                    initial_state=init_state,
                 )
                 ok = dispatch_support_overlay_to_agent(
                     agent=agent,
@@ -200,8 +264,8 @@ class AgentSupportOverlayView(APIView):
                 )
                 payload = serialize_session_for_tech(new_sess)
                 payload["dispatched"] = ok
-                payload["auto_launched"] = True
-                payload["desktop_connected"] = True
+                payload["auto_launched"] = init_state == "active"
+                payload["desktop_connected"] = desktop_connected
                 payload["mesh_desktop_authoritative"] = True
                 return Response(payload)
 
@@ -253,7 +317,7 @@ class AgentSupportOverlayView(APIView):
                     session_id = active["session_id"]
             if session_id:
                 close_support_overlay_session(session_id=session_id, agent=agent, send_kill=send_kill)
-            return Response({"status": "closed", "message": f"Atalho Suporte CRD fechado em {agent.hostname}."})
+            return Response({"status": "closed", "message": f"Atalho Suporte CRD encerrado em {agent.hostname}."})
 
         return notify_error("Ação inválida para Suporte CRD.")
 
@@ -294,15 +358,27 @@ class SupportOverlayClientView(APIView):
                 )
             return Response({"status": "disconnected_by_user"})
 
-        if action == "close_by_disconnect":
-            with suppress(Exception):
-                close_support_overlay_session(
-                    session_id=session_id,
-                    agent=None,
-                    send_kill=False,
-                    new_status="closed",
-                )
-            return Response({"status": "closed"})
+        if action == "widget_shown":
+            update_support_overlay_state(
+                session_id,
+                new_status="active",
+                suppressed=False,
+                mark_desktop_seen=True,
+            )
+            return Response({"status": "active"})
+
+        if action in ("widget_hidden", "close_by_disconnect"):
+            update_support_overlay_state(
+                session_id,
+                new_status="standby",
+                mode="auto",
+                suppressed=False,
+            )
+            return Response({"status": "standby"})
+
+        if action == "chat_opened":
+            update_support_overlay_state(session_id, bump_chat_open=True)
+            return Response({"status": session.get("status", "active")})
 
         if action == "send_message":
             text = str(request.data.get("text") or "").strip()

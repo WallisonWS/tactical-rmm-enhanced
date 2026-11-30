@@ -19,7 +19,7 @@ from tacticalrmm.constants import AgentPlat
 OVERLAY_BRAND_NAME = "Suporte CRD"
 OVERLAY_ORG_NAME = "TI CRD MEDICINA DIAGNÓSTICA"
 OVERLAY_SESSION_TTL_SECONDS = 60 * 60 * 6  # 6 hours hard safety TTL
-OVERLAY_HEARTBEAT_EXPIRE_SECONDS = 60  # auto-close remote widget if technician tab closed abruptly
+OVERLAY_HEARTBEAT_EXPIRE_SECONDS = 50  # auto-exit remote standby/widget if technician tab closed abruptly
 OVERLAY_MAX_MESSAGES = 120
 
 _WIDGET_PS1_CACHE: Optional[bytes] = None
@@ -37,7 +37,10 @@ def load_widget_ps1_bytes() -> bytes:
     global _WIDGET_PS1_CACHE
     if _WIDGET_PS1_CACHE is None:
         ps1_path = Path(__file__).with_name("suporte_crd_widget.ps1")
-        _WIDGET_PS1_CACHE = ps1_path.read_bytes()
+        raw = ps1_path.read_bytes()
+        if raw.startswith(b"\xef\xbb\xbf"):
+            raw = raw[3:]
+        _WIDGET_PS1_CACHE = raw
     return _WIDGET_PS1_CACHE
 
 
@@ -83,7 +86,7 @@ def get_active_session_for_agent(agent_id: str) -> Optional[dict[str, Any]]:
     if not sid:
         return None
     session = get_support_overlay_session(str(sid))
-    if not session or session.get("status") != "active":
+    if not session or session.get("status") not in ("active", "standby"):
         return None
     last_hb = float(session.get("last_tech_heartbeat") or 0)
     if last_hb and (time.time() - last_hb) > OVERLAY_HEARTBEAT_EXPIRE_SECONDS:
@@ -105,12 +108,13 @@ def create_support_overlay_session(
     brand_name: str = OVERLAY_BRAND_NAME,
     org_name: str = OVERLAY_ORG_NAME,
     mode: str = "auto",
+    initial_state: str = "standby",
 ) -> dict[str, Any]:
-    # Gracefully mark any previous active overlay session for this agent as closed
+    # Gracefully mark any previous live overlay session for this agent as closed
     prev_sid = cache.get(_agent_cache_key(agent.agent_id))
     if prev_sid:
         prev = get_support_overlay_session(str(prev_sid))
-        if prev and prev.get("status") == "active":
+        if prev and prev.get("status") in ("active", "standby"):
             prev["status"] = "closed"
             _save_session(prev, ttl=300)
 
@@ -119,6 +123,7 @@ def create_support_overlay_session(
     token = secrets.token_urlsafe(24)
     tech_clean = _sanitize_text(technician or "Equipe de TI", 80)
     clean_mode = "manual" if str(mode or "").lower() == "manual" else "auto"
+    clean_status = "active" if str(initial_state or "").lower() == "active" else "standby"
 
     client_name = ""
     site_name = ""
@@ -138,11 +143,14 @@ def create_support_overlay_session(
         "technician": tech_clean,
         "api_base_url": str(api_base_url or "").rstrip("/"),
         "mode": clean_mode,
-        "saw_desktop_connected": clean_mode == "auto",
-        "status": "active",
+        "suppressed": False,
+        "saw_desktop_connected": clean_status == "active" and clean_mode == "auto",
+        "status": clean_status,
+        "chat_open_seq": 0,
         "started_at": timezone.now().isoformat(),
         "created_ts": now,
         "last_tech_heartbeat": now,
+        "last_client_poll": 0.0,
         "next_msg_id": 1,
         "messages": [],
     }
@@ -161,7 +169,9 @@ def serialize_session_for_tech(session: dict[str, Any], since_id: int = 0) -> di
         "org_name": session.get("org_name", OVERLAY_ORG_NAME),
         "technician": session.get("technician", ""),
         "mode": session.get("mode", "auto"),
+        "suppressed": bool(session.get("suppressed", False)),
         "saw_desktop_connected": bool(session.get("saw_desktop_connected", False)),
+        "chat_open_seq": int(session.get("chat_open_seq", 0)),
         "status": session.get("status", "closed"),
         "started_at": session.get("started_at", ""),
         "messages": msgs,
@@ -177,12 +187,41 @@ def touch_support_overlay_heartbeat(
     session = get_support_overlay_session(session_id)
     if not session:
         return None
-    if session.get("status") == "active":
+    if session.get("status") in ("active", "standby"):
         session["last_tech_heartbeat"] = time.time()
         if mark_desktop_seen and not session.get("saw_desktop_connected"):
             session["saw_desktop_connected"] = True
         _save_session(session)
     return serialize_session_for_tech(session, since_id=since_id)
+
+
+def update_support_overlay_state(
+    session_id: str,
+    *,
+    new_status: Optional[str] = None,
+    mode: Optional[str] = None,
+    suppressed: Optional[bool] = None,
+    mark_desktop_seen: bool = False,
+    bump_chat_open: bool = False,
+    touch_tech: bool = False,
+) -> Optional[dict[str, Any]]:
+    session = get_support_overlay_session(session_id)
+    if not session or session.get("status") in ("closed", "disconnected_by_user"):
+        return session
+    if new_status in ("active", "standby"):
+        session["status"] = new_status
+    if mode in ("auto", "manual"):
+        session["mode"] = mode
+    if suppressed is not None:
+        session["suppressed"] = bool(suppressed)
+    if mark_desktop_seen:
+        session["saw_desktop_connected"] = True
+    if bump_chat_open:
+        session["chat_open_seq"] = int(session.get("chat_open_seq", 0)) + 1
+    if touch_tech:
+        session["last_tech_heartbeat"] = time.time()
+    _save_session(session)
+    return session
 
 
 def append_support_overlay_message(
@@ -192,7 +231,7 @@ def append_support_overlay_message(
     text: str,
 ) -> Optional[dict[str, Any]]:
     session = get_support_overlay_session(session_id)
-    if not session or session.get("status") != "active":
+    if not session or session.get("status") not in ("active", "standby"):
         return None
     clean_text = _sanitize_text(text, 800)
     if not clean_text:
@@ -213,6 +252,11 @@ def append_support_overlay_message(
     session["messages"] = messages
     if sender == "tech":
         session["last_tech_heartbeat"] = time.time()
+        session["status"] = "active"
+        session["mode"] = "manual"
+        session["suppressed"] = False
+    else:
+        session["chat_open_seq"] = int(session.get("chat_open_seq", 0)) + 1
     _save_session(session)
     return msg
 
@@ -233,16 +277,25 @@ def get_client_poll_payload(session_id: str, token: str, since_id: int = 0) -> t
     if not verify_session_token(session, token):
         return 403, {"detail": "Invalid session token"}
 
+    now = time.time()
     last_hb = float(session.get("last_tech_heartbeat") or 0)
-    if session.get("status") != "active" or (last_hb and (time.time() - last_hb) > OVERLAY_HEARTBEAT_EXPIRE_SECONDS):
-        if session.get("status") != "closed":
+    cur_status = session.get("status", "closed")
+    if cur_status not in ("active", "standby") or (last_hb and (now - last_hb) > OVERLAY_HEARTBEAT_EXPIRE_SECONDS):
+        if cur_status != "closed":
             session["status"] = "closed"
             _save_session(session, ttl=300)
         return 200, {"status": "closed", "messages": []}
 
+    # Stamp live client poll timestamp every ~4s so server knows standby widget is warm & healthy
+    if (now - float(session.get("last_client_poll") or 0)) >= 4.0:
+        session["last_client_poll"] = now
+        _save_session(session)
+
     msgs = [m for m in (session.get("messages") or []) if int(m.get("id", 0)) > since_id]
     return 200, {
-        "status": "active",
+        "status": cur_status,
+        "mode": session.get("mode", "auto"),
+        "suppressed": bool(session.get("suppressed", False)),
         "brand_name": session.get("brand_name", OVERLAY_BRAND_NAME),
         "org_name": session.get("org_name", OVERLAY_ORG_NAME),
         "technician": session.get("technician", ""),
@@ -268,7 +321,8 @@ def build_windows_support_overlay_launcher(session: dict[str, Any], api_base_url
         "token": session.get("token", ""),
         "api_base_url": str(api_base_url or session.get("api_base_url") or "").rstrip("/"),
         "launch_mode": session.get("mode", "auto"),
-        "poll_interval_ms": 1500,
+        "initial_state": session.get("status", "standby"),
+        "poll_interval_ms": 900,
     }
     cfg_b64 = base64.b64encode(json.dumps(client_cfg, ensure_ascii=False).encode("utf-8")).decode("ascii")
 
@@ -280,7 +334,7 @@ def build_windows_support_overlay_launcher(session: dict[str, Any], api_base_url
             "$scriptPath = Join-Path $dir 'SuporteCRD.ps1'",
             "$cfgPath = Join-Path $dir 'session.json'",
             "$vbsPath = Join-Path $dir 'launch.vbs'",
-            f"$scriptText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{ps1_b64}'))",
+            f"$scriptText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{ps1_b64}')).TrimStart([char]0xFEFF)",
             "[System.IO.File]::WriteAllText($scriptPath, $scriptText, (New-Object System.Text.UTF8Encoding($true)))",
             f"$cfgText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{cfg_b64}'))",
             "[System.IO.File]::WriteAllText($cfgPath, $cfgText, (New-Object System.Text.UTF8Encoding($false)))",

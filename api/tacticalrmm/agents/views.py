@@ -635,40 +635,31 @@ class AgentMeshCentral(APIView):
         ):
             with suppress(Exception):
                 from agents.support_overlay import (
-                    close_support_overlay_session,
                     create_support_overlay_session,
                     dispatch_support_overlay_to_agent,
-                    get_active_session_for_agent,
                     resolve_api_base_url,
                     serialize_session_for_tech,
                 )
 
-                if conn_info.get("desktop_connected"):
-                    api_base = resolve_api_base_url(request)
-                    created_sess = create_support_overlay_session(
-                        agent=agent,
-                        technician=request.user.username,
-                        api_base_url=api_base,
-                        mode="auto",
-                    )
-                    dispatch_support_overlay_to_agent(
-                        agent=agent,
-                        session=created_sess,
-                        api_base_url=api_base,
-                        async_mode=True,
-                    )
-                    support_session = serialize_session_for_tech(created_sess)
-                elif conn_info.get("mesh_reachable") and conn_info.get("mesh_node_found"):
-                    # Desktop is not connected yet (waiting for technician to click 'Conectar'):
-                    # ensure no stale auto-launched widget remains open from a prior session.
-                    stale = get_active_session_for_agent(agent.agent_id)
-                    if stale and (stale.get("mode", "auto") == "auto" or stale.get("saw_desktop_connected")):
-                        close_support_overlay_session(
-                            session_id=stale["session_id"],
-                            agent=agent,
-                            send_kill=True,
-                            new_status="closed",
-                        )
+                # Pre-warm the Suporte CRD WPF widget immediately in hidden standby mode
+                # (or active if desktop KVM is already connected) so clicking 'Conectar'
+                # pops the shortcut onto the screen in ~150ms with zero cold-start lag.
+                api_base = resolve_api_base_url(request)
+                init_state = "active" if conn_info.get("desktop_connected") else "standby"
+                created_sess = create_support_overlay_session(
+                    agent=agent,
+                    technician=request.user.username,
+                    api_base_url=api_base,
+                    mode="auto",
+                    initial_state=init_state,
+                )
+                dispatch_support_overlay_to_agent(
+                    agent=agent,
+                    session=created_sess,
+                    api_base_url=api_base,
+                    async_mode=True,
+                )
+                support_session = serialize_session_for_tech(created_sess)
 
         ret = {
             "hostname": agent.hostname,

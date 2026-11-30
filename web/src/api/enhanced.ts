@@ -839,7 +839,9 @@ export interface SupportOverlaySession {
   org_name?: string;
   technician?: string;
   mode?: "auto" | "manual";
-  status: "active" | "idle" | "closed" | "disconnected_by_user" | "unsupported";
+  suppressed?: boolean;
+  chat_open_seq?: number;
+  status: "active" | "standby" | "idle" | "closed" | "disconnected_by_user" | "unsupported";
   started_at?: string;
   dispatched?: boolean;
   auto_launched?: boolean;
@@ -852,7 +854,7 @@ export interface SupportOverlaySession {
 
 export async function launchSupportOverlay(
   agentId: string,
-  options?: { async?: boolean; brand_name?: string; org_name?: string; mode?: "auto" | "manual" },
+  options?: { async?: boolean; brand_name?: string; org_name?: string; mode?: "auto" | "manual"; session_id?: string; force_relaunch?: boolean },
 ): Promise<SupportOverlaySession> {
   const { data } = await axios.post(`/agents/${agentId}/support-overlay/`, {
     action: "launch",
@@ -865,9 +867,25 @@ export async function launchSupportOverlay(
     org_name: data?.org_name || "TI CRD MEDICINA DIAGNÓSTICA",
     technician: data?.technician || "",
     mode: data?.mode || "manual",
+    suppressed: Boolean(data?.suppressed),
+    chat_open_seq: Number(data?.chat_open_seq || 0),
     dispatched: Boolean(data?.dispatched),
     message: data?.message || "",
     messages: Array.isArray(data?.messages) ? data.messages : [],
+  };
+}
+
+export async function hideSupportOverlay(
+  agentId: string,
+  sessionId = "",
+): Promise<{ status: string; message?: string }> {
+  const { data } = await axios.post(`/agents/${agentId}/support-overlay/`, {
+    action: "hide",
+    session_id: sessionId,
+  });
+  return {
+    status: data?.status || "standby",
+    message: data?.message || "Atalho Suporte CRD ocultado.",
   };
 }
 
@@ -891,6 +909,8 @@ export async function syncSupportOverlay(
     org_name: data?.org_name || "TI CRD MEDICINA DIAGNÓSTICA",
     technician: data?.technician || "",
     mode: data?.mode,
+    suppressed: Boolean(data?.suppressed),
+    chat_open_seq: Number(data?.chat_open_seq || 0),
     dispatched: Boolean(data?.dispatched),
     auto_launched: Boolean(data?.auto_launched),
     close_reason: data?.close_reason || "",
