@@ -248,7 +248,7 @@ function Copy-PcSupportSummary {
                          FontWeight="Bold"
                          LineHeight="19"/>
             </StackPanel>
-            <Button x:Name="BtnClose" Grid.Column="2" Style="{StaticResource CloseBtn}" ToolTip="Fechar painel Suporte CRD">
+            <Button x:Name="BtnClose" Grid.Column="2" Style="{StaticResource CloseBtn}" ToolTip="Encerrar e desconectar acesso remoto Suporte CRD">
               <Path Data="M3,3 L13,13 M13,3 L3,13" Stroke="#99DDC8" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="12" Height="12" Stretch="Uniform"/>
             </Button>
           </Grid>
@@ -574,7 +574,7 @@ function Notify-BackendClosed {
     if ($cfg.api_base_url -and $cfg.session_id -and $cfg.token) {
         try {
             $url = "$($cfg.api_base_url)/agents/support-overlay/client/$($cfg.session_id)/"
-            $body = (@{ token = $cfg.token; action = "close_by_user" } | ConvertTo-Json -Compress)
+            $body = (@{ token = $cfg.token; action = "disconnect_session" } | ConvertTo-Json -Compress)
             Invoke-RestMethod -Uri $url -Method Post -ContentType "application/json; charset=utf-8" -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 3 | Out-Null
         } catch {}
     }
@@ -721,7 +721,7 @@ $toolsMenu.Items.Add((New-MenuEntry "Limpar Arquivos Temporários do Usuário" {
     } catch { Show-Toast "Limpeza parcial concluída." }
 })) | Out-Null
 $toolsMenu.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
-$toolsMenu.Items.Add((New-MenuEntry "Fechar Atalho Suporte CRD" { Notify-BackendClosed; $win.Close() })) | Out-Null
+$toolsMenu.Items.Add((New-MenuEntry "Desconectar e Fechar Suporte CRD" { Notify-BackendClosed; $win.Close() })) | Out-Null
 
 # Event Handlers
 $HeaderDragBar.Add_MouseLeftButtonDown({

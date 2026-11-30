@@ -838,7 +838,7 @@ export interface SupportOverlaySession {
   brand_name?: string;
   org_name?: string;
   technician?: string;
-  status: "active" | "closed" | "unsupported";
+  status: "active" | "closed" | "disconnected_by_user" | "unsupported";
   started_at?: string;
   dispatched?: boolean;
   message?: string;

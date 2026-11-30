@@ -26,6 +26,8 @@
       <q-space />
       <q-btn-dropdown
         v-if="agentPlat === 'windows'"
+        dense
+        unelevated
         class="q-mr-md"
         size="sm"
         no-caps
@@ -33,8 +35,8 @@
         :loading="overlayBusy"
         :style="
           overlayActive
-            ? 'background: #283F3B; color: #FFFFFF; border: 1px solid #99DDC8'
-            : 'background: #3C504D; color: #FFFFFF'
+            ? 'background: #283F3B; color: #FFFFFF; border: 1px solid #99DDC8; height: 24px; min-height: 24px; padding: 0 6px'
+            : 'background: #3C504D; color: #FFFFFF; height: 24px; min-height: 24px; padding: 0 6px'
         "
         @click="toggleOverlayChat"
       >
@@ -468,6 +470,18 @@ export default {
             overlaySessionId.value,
             overlayLastMsgId,
           );
+          if (res.status === "disconnected_by_user") {
+            overlayActive.value = false;
+            didCloseOverlayOnExit = true;
+            stopOverlayPolling();
+            control.value = "";
+            meshConnected.value = false;
+            forceShowIframe.value = false;
+            diagnosticReason.value =
+              "Sessão encerrada pelo botão × do atalho Suporte CRD no computador remoto. Clique em 'Testar e Reconectar' para iniciar uma nova sessão.";
+            notifyWarning(`Sessão encerrada pelo atalho Suporte CRD em ${agentHostname.value || "computador remoto"}.`);
+            return;
+          }
           if (res.status !== "active") {
             overlayActive.value = false;
             stopOverlayPolling();
@@ -477,7 +491,7 @@ export default {
         } catch {
           // ignore transient poll errors
         }
-      }, 3500);
+      }, 2500);
     }
 
     function attachSupportSession(sess) {
@@ -598,12 +612,14 @@ export default {
       getMeshURLs();
       if (typeof window !== "undefined") {
         window.addEventListener("pagehide", handlePageHide);
+        window.addEventListener("beforeunload", handlePageHide);
       }
     });
 
     onBeforeUnmount(() => {
       if (typeof window !== "undefined") {
         window.removeEventListener("pagehide", handlePageHide);
+        window.removeEventListener("beforeunload", handlePageHide);
       }
       handlePageHide();
     });
@@ -822,6 +838,12 @@ export default {
       $q.loading.show({ message: "Pausando Mesh temporariamente (Modo Banco)..." });
       try {
         const res = await controlAgentMeshPause(String(params.agent_id), "pause_mesh_temp", false);
+        if (overlaySessionId.value && overlayActive.value) {
+          closeSupportOverlay(String(params.agent_id), overlaySessionId.value, false).catch(() => {});
+          overlayActive.value = false;
+          didCloseOverlayOnExit = true;
+          stopOverlayPolling();
+        }
         didPauseOnExit = true;
         returnToPermanentOnExit.value = false;
         meshPauseMode.value = "temporary";
@@ -841,6 +863,12 @@ export default {
       $q.loading.show({ message: "Pausando Mesh permanentemente (Disabled / Modo Banco)..." });
       try {
         const res = await controlAgentMeshPause(String(params.agent_id), "pause_mesh_permanent", false);
+        if (overlaySessionId.value && overlayActive.value) {
+          closeSupportOverlay(String(params.agent_id), overlaySessionId.value, false).catch(() => {});
+          overlayActive.value = false;
+          didCloseOverlayOnExit = true;
+          stopOverlayPolling();
+        }
         didPauseOnExit = true;
         returnToPermanentOnExit.value = false;
         meshPauseMode.value = "permanent";

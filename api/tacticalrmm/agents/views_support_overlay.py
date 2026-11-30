@@ -161,10 +161,15 @@ class SupportOverlayClientView(APIView):
             return Response({"detail": "Invalid session token"}, status=http_status.HTTP_403_FORBIDDEN)
 
         action = str(request.data.get("action") or "").strip().lower()
-        if action == "close_by_user":
+        if action in ("close_by_user", "disconnect_session"):
             with suppress(Exception):
-                close_support_overlay_session(session_id=session_id, agent=None, send_kill=False)
-            return Response({"status": "closed"})
+                close_support_overlay_session(
+                    session_id=session_id,
+                    agent=None,
+                    send_kill=False,
+                    new_status="disconnected_by_user",
+                )
+            return Response({"status": "disconnected_by_user"})
 
         if action == "send_message":
             text = str(request.data.get("text") or "").strip()

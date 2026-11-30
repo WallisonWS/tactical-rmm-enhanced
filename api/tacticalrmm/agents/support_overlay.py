@@ -341,10 +341,11 @@ def close_support_overlay_session(
     session_id: str,
     agent=None,
     send_kill: bool = False,
+    new_status: str = "closed",
 ) -> bool:
     session = get_support_overlay_session(session_id)
     if session:
-        session["status"] = "closed"
+        session["status"] = new_status
         _save_session(session, ttl=300)
         cur_sid = cache.get(_agent_cache_key(session.get("agent_id", "")))
         if cur_sid == session_id:
