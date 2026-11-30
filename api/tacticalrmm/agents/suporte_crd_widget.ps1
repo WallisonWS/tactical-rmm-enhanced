@@ -870,10 +870,28 @@ $script:unreadCount = 0
 $script:isCollapsed = $false
 $script:isVisible = $false
 $script:isShuttingDown = $false
+$script:activeAnnotationWin = $null
 $script:manualShowOverride = ($cfg.launch_mode -eq "manual" -and $cfg.initial_state -eq "active")
 $script:serverSuppressed = $false
 $script:sawLocalKvm = Test-LocalMeshKvmActive
 $script:noLocalKvmStreak = 0
+
+function Close-ActiveAnnotationOverlay {
+    if ($script:activeAnnotationWin) {
+        try { $script:activeAnnotationWin.Close() } catch {}
+        $script:activeAnnotationWin = $null
+    }
+}
+
+function Format-LocalChatTs($msgObj) {
+    if ($msgObj -and $msgObj.ts_iso) {
+        try {
+            return ([System.DateTimeOffset]::Parse([string]$msgObj.ts_iso)).ToLocalTime().ToString("HH:mm")
+        } catch {}
+    }
+    if ($msgObj -and $msgObj.ts) { return [string]$msgObj.ts }
+    return (Get-Date -Format "HH:mm")
+}
 
 function Position-BottomRight {
     try {
@@ -981,6 +999,7 @@ function Show-SupportWidget([bool]$notifyServer = $true) {
 }
 
 function Hide-SupportWidget([bool]$notifyServer = $true) {
+    Close-ActiveAnnotationOverlay
     if (-not $script:isVisible) { return }
     $script:isVisible = $false
     $script:manualShowOverride = $false
@@ -999,6 +1018,7 @@ function Hide-SupportWidget([bool]$notifyServer = $true) {
 function Shutdown-SupportWidget([bool]$notifyUserDisconnect = $false) {
     if ($script:isShuttingDown) { return }
     $script:isShuttingDown = $true
+    Close-ActiveAnnotationOverlay
     try { $kvmTimer.Stop() } catch {}
     try { $pollTimer.Stop() } catch {}
     try { $clockTimer.Stop() } catch {}
@@ -1050,103 +1070,270 @@ function Capture-ScreenNow {
     }
 }
 
-# Screen annotation whiteboard overlay
+# Screen annotation whiteboard overlay (clean XAML, exact multi-monitor bounds, zero click-through, toggleable)
 function Open-ScreenAnnotationOverlay {
-    $annWin = New-Object System.Windows.Window
-    $annWin.Title = "Suporte CRD — Anotação na Tela"
-    $annWin.WindowStyle = "None"
-    $annWin.AllowsTransparency = $true
-    $annWin.Topmost = $true
-    $annWin.WindowState = "Maximized"
-    $brushConv = New-Object System.Windows.Media.BrushConverter
-    $annWin.Background = $brushConv.ConvertFromString("#08090C0B")
-    $annWin.Cursor = [System.Windows.Input.Cursors]::Cross
+    # Clicking Anotar again cleanly closes the active annotation overlay
+    if ($script:activeAnnotationWin) {
+        Close-ActiveAnnotationOverlay
+        Show-Toast "Modo anotação encerrado."
+        return
+    }
 
-    $root = New-Object System.Windows.Controls.Grid
-    $inkCanvas = New-Object System.Windows.Controls.InkCanvas
-    $inkCanvas.Background = [System.Windows.Media.Brushes]::Transparent
-    $da = New-Object System.Windows.Ink.DrawingAttributes
-    $da.Color = [System.Windows.Media.Color]::FromRgb(101, 155, 94)
-    $da.Width = 4.5
-    $da.Height = 4.5
-    $da.FitToCurve = $true
-    $inkCanvas.DefaultDrawingAttributes = $da
-    $root.Children.Add($inkCanvas) | Out-Null
+    [xml]$annXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Suporte CRD — Anotação na Tela"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        WindowStartupLocation="Manual"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <Window.Resources>
+        <Style x:Key="AnnToolBtn" TargetType="Button">
+            <Setter Property="Background" Value="#2D4742"/>
+            <Setter Property="Foreground" Value="#E6F4EE"/>
+            <Setter Property="BorderBrush" Value="#486B63"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Padding" Value="9,4"/>
+            <Setter Property="Margin" Value="3,0"/>
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#3E615A"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#99DDC8"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-    $bar = New-Object System.Windows.Controls.Border
-    $bar.Background = $brushConv.ConvertFromString("#1E332F")
-    $bar.BorderBrush = $brushConv.ConvertFromString("#99DDC8")
-    $bar.BorderThickness = [System.Windows.Thickness]::new(1.2)
-    $bar.CornerRadius = [System.Windows.CornerRadius]::new(9)
-    $bar.Padding = [System.Windows.Thickness]::new(10, 6, 10, 6)
-    $bar.HorizontalAlignment = "Center"
-    $bar.VerticalAlignment = "Top"
-    $bar.Margin = [System.Windows.Thickness]::new(0, 14, 0, 0)
+        <Style x:Key="AnnColorBtn" TargetType="Button">
+            <Setter Property="Width" Value="22"/>
+            <Setter Property="Height" Value="22"/>
+            <Setter Property="Margin" Value="3,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="BorderBrush" Value="#3C5A54"/>
+            <Setter Property="BorderThickness" Value="2"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="dot"
+                                Width="{TemplateBinding Width}"
+                                Height="{TemplateBinding Height}"
+                                CornerRadius="11"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"/>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="dot" Property="BorderBrush" Value="#FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
 
-    $sp = New-Object System.Windows.Controls.StackPanel
-    $sp.Orientation = "Horizontal"
+    <Grid>
+        <!-- Subtle 1%-alpha InkCanvas guarantees 100% reliable WPF mouse capture with zero click-through -->
+        <InkCanvas x:Name="AnnInkCanvas"
+                   Background="#01000000"
+                   Cursor="Pen"
+                   Focusable="True"/>
 
-    $lbl = New-Object System.Windows.Controls.TextBlock
-    $lbl.Text = "Anotação Suporte CRD   "
-    $lbl.Foreground = [System.Windows.Media.Brushes]::White
-    $lbl.FontWeight = "Bold"
-    $lbl.VerticalAlignment = "Center"
-    $sp.Children.Add($lbl) | Out-Null
+        <!-- Floating Draggable CRD Pill Toolbar -->
+        <Border x:Name="AnnToolbar"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="0,16,0,0"
+                CornerRadius="12"
+                BorderBrush="#99DDC8"
+                BorderThickness="1.3"
+                Padding="10,6">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#1C302C" Offset="0"/>
+                    <GradientStop Color="#283F3B" Offset="1"/>
+                </LinearGradientBrush>
+            </Border.Background>
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Color="#090C0B" Opacity="0.42"/>
+            </Border.Effect>
 
-    $btnGreen = New-Object System.Windows.Controls.Button
-    $btnGreen.Content = "Verde"
-    $btnGreen.Background = $brushConv.ConvertFromString("#99DDC8")
-    $btnGreen.Foreground = $brushConv.ConvertFromString("#090C0B")
-    $btnGreen.Padding = [System.Windows.Thickness]::new(8, 3, 8, 3)
-    $btnGreen.Margin = [System.Windows.Thickness]::new(4, 0, 4, 0)
-    $btnGreen.Add_Click({ $inkCanvas.DefaultDrawingAttributes.Color = [System.Windows.Media.Color]::FromRgb(101, 155, 94) })
-    $sp.Children.Add($btnGreen) | Out-Null
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                    <Ellipse Width="7" Height="7" Fill="#95BF74" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="Anotar • Suporte CRD"
+                               Foreground="#FFFFFF"
+                               FontFamily="Segoe UI"
+                               FontSize="11.5"
+                               FontWeight="Bold"
+                               VerticalAlignment="Center"/>
+                </StackPanel>
 
-    $btnRed = New-Object System.Windows.Controls.Button
-    $btnRed.Content = "Vermelho"
-    $btnRed.Background = $brushConv.ConvertFromString("#DC2626")
-    $btnRed.Foreground = [System.Windows.Media.Brushes]::White
-    $btnRed.Padding = [System.Windows.Thickness]::new(8, 3, 8, 3)
-    $btnRed.Margin = [System.Windows.Thickness]::new(4, 0, 4, 0)
-    $btnRed.Add_Click({ $inkCanvas.DefaultDrawingAttributes.Color = [System.Windows.Media.Color]::FromRgb(220, 38, 38) })
-    $sp.Children.Add($btnRed) | Out-Null
+                <!-- Color Swatches -->
+                <Border Width="1" Height="18" Background="#44645D" Margin="2,0,6,0"/>
+                <Button x:Name="AnnColorGreen"  Style="{StaticResource AnnColorBtn}" Background="#659B5E" BorderBrush="#FFFFFF" ToolTip="Verde CRD"/>
+                <Button x:Name="AnnColorRed"    Style="{StaticResource AnnColorBtn}" Background="#EF4444" ToolTip="Vermelho"/>
+                <Button x:Name="AnnColorYellow" Style="{StaticResource AnnColorBtn}" Background="#F59E0B" ToolTip="Amarelo"/>
+                <Button x:Name="AnnColorBlue"   Style="{StaticResource AnnColorBtn}" Background="#38BDF8" ToolTip="Azul"/>
 
-    $btnYellow = New-Object System.Windows.Controls.Button
-    $btnYellow.Content = "Amarelo"
-    $btnYellow.Background = $brushConv.ConvertFromString("#F59E0B")
-    $btnYellow.Foreground = $brushConv.ConvertFromString("#090C0B")
-    $btnYellow.Padding = [System.Windows.Thickness]::new(8, 3, 8, 3)
-    $btnYellow.Margin = [System.Windows.Thickness]::new(4, 0, 4, 0)
-    $btnYellow.Add_Click({ $inkCanvas.DefaultDrawingAttributes.Color = [System.Windows.Media.Color]::FromRgb(245, 158, 11) })
-    $sp.Children.Add($btnYellow) | Out-Null
+                <!-- Tool Mode Buttons -->
+                <Border Width="1" Height="18" Background="#44645D" Margin="7,0,5,0"/>
+                <Button x:Name="AnnModePen"    Style="{StaticResource AnnToolBtn}" Content="Caneta"   Background="#659B5E" BorderBrush="#99DDC8" Foreground="#FFFFFF" ToolTip="Desenhar livremente"/>
+                <Button x:Name="AnnModeMark"   Style="{StaticResource AnnToolBtn}" Content="Destaque" ToolTip="Marca-texto transparente"/>
+                <Button x:Name="AnnModeErase"  Style="{StaticResource AnnToolBtn}" Content="Borracha" ToolTip="Clique em um traço para apagar"/>
 
-    $btnClear = New-Object System.Windows.Controls.Button
-    $btnClear.Content = "Limpar (C)"
-    $btnClear.Background = $brushConv.ConvertFromString("#3C504D")
-    $btnClear.Foreground = [System.Windows.Media.Brushes]::White
-    $btnClear.Padding = [System.Windows.Thickness]::new(8, 3, 8, 3)
-    $btnClear.Margin = [System.Windows.Thickness]::new(4, 0, 4, 0)
-    $btnClear.Add_Click({ $inkCanvas.Strokes.Clear() })
-    $sp.Children.Add($btnClear) | Out-Null
+                <!-- Actions -->
+                <Border Width="1" Height="18" Background="#44645D" Margin="5,0,5,0"/>
+                <Button x:Name="AnnBtnUndo"  Style="{StaticResource AnnToolBtn}" Content="Desfazer" ToolTip="Desfazer último traço (Ctrl+Z)"/>
+                <Button x:Name="AnnBtnClear" Style="{StaticResource AnnToolBtn}" Content="Limpar"   ToolTip="Limpar tudo (C)"/>
+                <Button x:Name="AnnBtnExit"  Style="{StaticResource AnnToolBtn}" Content="Sair (ESC)" Background="#C83E3E" BorderBrush="#F87171" Foreground="#FFFFFF" Margin="5,0,0,0" ToolTip="Encerrar anotação (ESC)"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>
+"@
 
-    $btnExit = New-Object System.Windows.Controls.Button
-    $btnExit.Content = "Sair (ESC)"
-    $btnExit.Background = $brushConv.ConvertFromString("#659B5E")
-    $btnExit.Foreground = [System.Windows.Media.Brushes]::White
-    $btnExit.FontWeight = "Bold"
-    $btnExit.Padding = [System.Windows.Thickness]::new(10, 3, 10, 3)
-    $btnExit.Margin = [System.Windows.Thickness]::new(6, 0, 0, 0)
-    $btnExit.Add_Click({ $annWin.Close() })
-    $sp.Children.Add($btnExit) | Out-Null
+    $annReader = New-Object System.Xml.XmlNodeReader($annXaml)
+    $annWin = [Windows.Markup.XamlReader]::Load($annReader)
+    $script:activeAnnotationWin = $annWin
 
-    $bar.Child = $sp
-    $root.Children.Add($bar) | Out-Null
-    $annWin.Content = $root
+    # Cover the exact virtual screen (multi-monitor + DPI aware, avoids broken Maximized+AllowsTransparency)
+    $annWin.Left   = [System.Windows.SystemParameters]::VirtualScreenLeft
+    $annWin.Top    = [System.Windows.SystemParameters]::VirtualScreenTop
+    $annWin.Width  = [System.Windows.SystemParameters]::VirtualScreenWidth
+    $annWin.Height = [System.Windows.SystemParameters]::VirtualScreenHeight
+
+    $script:ann = @{
+        Win         = $annWin
+        Canvas      = $annWin.FindName("AnnInkCanvas")
+        ColorGreen  = $annWin.FindName("AnnColorGreen")
+        ColorRed    = $annWin.FindName("AnnColorRed")
+        ColorYellow = $annWin.FindName("AnnColorYellow")
+        ColorBlue   = $annWin.FindName("AnnColorBlue")
+        ModePen     = $annWin.FindName("AnnModePen")
+        ModeMark    = $annWin.FindName("AnnModeMark")
+        ModeErase   = $annWin.FindName("AnnModeErase")
+        BtnUndo     = $annWin.FindName("AnnBtnUndo")
+        BtnClear    = $annWin.FindName("AnnBtnClear")
+        BtnExit     = $annWin.FindName("AnnBtnExit")
+        BrushConv   = (New-Object System.Windows.Media.BrushConverter)
+        Color       = [System.Windows.Media.Color]::FromRgb(101, 155, 94)
+        Mode        = "pen"
+    }
+
+    Update-AnnotationBrush
+
+    $script:ann.ColorGreen.Add_Click({  Select-AnnotationColor ([System.Windows.Media.Color]::FromRgb(101, 155, 94)) $script:ann.ColorGreen })
+    $script:ann.ColorRed.Add_Click({    Select-AnnotationColor ([System.Windows.Media.Color]::FromRgb(239, 68, 68))  $script:ann.ColorRed })
+    $script:ann.ColorYellow.Add_Click({ Select-AnnotationColor ([System.Windows.Media.Color]::FromRgb(245, 158, 11)) $script:ann.ColorYellow })
+    $script:ann.ColorBlue.Add_Click({   Select-AnnotationColor ([System.Windows.Media.Color]::FromRgb(56, 189, 248)) $script:ann.ColorBlue })
+
+    $script:ann.ModePen.Add_Click({   $script:ann.Mode = "pen";   Update-AnnotationBrush })
+    $script:ann.ModeMark.Add_Click({  $script:ann.Mode = "mark";  Update-AnnotationBrush })
+    $script:ann.ModeErase.Add_Click({ $script:ann.Mode = "erase"; Update-AnnotationBrush })
+
+    $script:ann.BtnUndo.Add_Click({ Undo-AnnotationStroke })
+    $script:ann.BtnClear.Add_Click({ if ($script:ann -and $script:ann.Canvas) { $script:ann.Canvas.Strokes.Clear() } })
+    $script:ann.BtnExit.Add_Click({ Close-ActiveAnnotationOverlay })
+
     $annWin.Add_KeyDown({
-        if ($_.Key -eq [System.Windows.Input.Key]::Escape) { $annWin.Close() }
-        elseif ($_.Key -eq [System.Windows.Input.Key]::C) { $inkCanvas.Strokes.Clear() }
+        if ($_.Key -eq [System.Windows.Input.Key]::Escape) {
+            Close-ActiveAnnotationOverlay
+        } elseif ($_.Key -eq [System.Windows.Input.Key]::C) {
+            if ($script:ann -and $script:ann.Canvas) { $script:ann.Canvas.Strokes.Clear() }
+        } elseif ($_.Key -eq [System.Windows.Input.Key]::Z -and ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
+            Undo-AnnotationStroke
+        }
     })
+    $annWin.Add_Closed({
+        $script:activeAnnotationWin = $null
+        $script:ann = $null
+    })
+
     $annWin.Show()
+    $annWin.Activate() | Out-Null
+    $script:ann.Canvas.Focus() | Out-Null
+}
+
+function Update-AnnotationBrush {
+    if (-not $script:ann -or -not $script:ann.Canvas) { return }
+    $c = $script:ann.Canvas
+    $bc = $script:ann.BrushConv
+    if ($script:ann.Mode -eq "erase") {
+        $c.EditingMode = [System.Windows.Controls.InkCanvasEditingMode]::EraseByStroke
+        $c.Cursor = [System.Windows.Input.Cursors]::Cross
+    } else {
+        $c.EditingMode = [System.Windows.Controls.InkCanvasEditingMode]::Ink
+        $c.Cursor = [System.Windows.Input.Cursors]::Pen
+        $da = New-Object System.Windows.Ink.DrawingAttributes
+        $da.Color = $script:ann.Color
+        $da.FitToCurve = $true
+        if ($script:ann.Mode -eq "mark") {
+            $da.IsHighlighter = $true
+            $da.Width = 18
+            $da.Height = 18
+        } else {
+            $da.IsHighlighter = $false
+            $da.Width = 4.2
+            $da.Height = 4.2
+        }
+        $c.DefaultDrawingAttributes = $da
+    }
+
+    foreach ($pair in @(
+        @{ Btn = $script:ann.ModePen;   Key = "pen" },
+        @{ Btn = $script:ann.ModeMark;  Key = "mark" },
+        @{ Btn = $script:ann.ModeErase; Key = "erase" }
+    )) {
+        if ($script:ann.Mode -eq $pair.Key) {
+            $pair.Btn.Background = $bc.ConvertFromString("#659B5E")
+            $pair.Btn.BorderBrush = $bc.ConvertFromString("#99DDC8")
+        } else {
+            $pair.Btn.Background = $bc.ConvertFromString("#2D4742")
+            $pair.Btn.BorderBrush = $bc.ConvertFromString("#486B63")
+        }
+    }
+}
+
+function Select-AnnotationColor([System.Windows.Media.Color]$col, $activeBtn) {
+    if (-not $script:ann) { return }
+    $bc = $script:ann.BrushConv
+    $script:ann.Color = $col
+    if ($script:ann.Mode -eq "erase") { $script:ann.Mode = "pen" }
+    foreach ($cb in @($script:ann.ColorGreen, $script:ann.ColorRed, $script:ann.ColorYellow, $script:ann.ColorBlue)) {
+        $cb.BorderBrush = $bc.ConvertFromString($(if ($cb -eq $activeBtn) { "#FFFFFF" } else { "#3C5A54" }))
+    }
+    Update-AnnotationBrush
+}
+
+function Undo-AnnotationStroke {
+    if ($script:ann -and $script:ann.Canvas -and $script:ann.Canvas.Strokes.Count -gt 0) {
+        $script:ann.Canvas.Strokes.RemoveAt($script:ann.Canvas.Strokes.Count - 1)
+    }
 }
 
 function New-MenuEntry([string]$header, [scriptblock]$action) {
@@ -1382,7 +1569,8 @@ $pollTimer.Add_Tick({
                 $mid = [int]$m.id
                 if ($mid -gt $script:lastMsgId) {
                     $script:lastMsgId = $mid
-                    Add-ChatBubble ([string]$m.sender) ([string]$m.author) ([string]$m.text) ([string]$m.ts)
+                    $localTs = Format-LocalChatTs $m
+                    Add-ChatBubble ([string]$m.sender) ([string]$m.author) ([string]$m.text) $localTs
                     if ($m.sender -eq "tech") { $gotTechMsg = $true }
                 }
             }

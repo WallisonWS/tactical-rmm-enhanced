@@ -244,6 +244,7 @@ def append_support_overlay_message(
         "author": _sanitize_text(author or ("TI" if sender == "tech" else "Usuário"), 60),
         "text": clean_text,
         "ts": _format_local_hhmm(),
+        "ts_iso": timezone.now().isoformat(),
     }
     messages = list(session.get("messages") or [])
     messages.append(msg)

@@ -72,6 +72,22 @@
               <q-item-label caption style="color: #CFE0DC">Mostra o painel Suporte CRD no canto da tela</q-item-label>
             </q-item-section>
           </q-item>
+          <q-item clickable v-close-popup @click="toggleOverlayNotifications">
+            <q-item-section avatar>
+              <q-icon
+                :name="overlayNotificationsEnabled ? 'notifications_active' : 'notifications_off'"
+                :style="{ color: overlayNotificationsEnabled ? '#95BF74' : '#94a3b8' }"
+              />
+            </q-item-section>
+            <q-item-section>
+              <q-item-label>
+                {{ overlayNotificationsEnabled ? "Silenciar Notificações" : "Liberar Notificações" }}
+              </q-item-label>
+              <q-item-label caption style="color: #CFE0DC">
+                {{ overlayNotificationsEnabled ? "Alertas e som ativados ao receber msg" : "Alertas e som pausados" }}
+              </q-item-label>
+            </q-item-section>
+          </q-item>
           <q-separator dark />
           <q-item clickable v-close-popup @click="dismissSupportOverlay">
             <q-item-section avatar>
@@ -84,6 +100,32 @@
           </q-item>
         </q-list>
       </q-btn-dropdown>
+      <q-btn
+        v-if="agentPlat === 'windows'"
+        dense
+        unelevated
+        round
+        size="sm"
+        class="q-mr-md"
+        :icon="overlayNotificationsEnabled ? 'notifications_active' : 'notifications_off'"
+        :style="
+          overlayNotificationsEnabled
+            ? 'background: #283F3B; color: #95BF74; border: 1px solid #99DDC8; width: 24px; height: 24px; min-height: 24px; min-width: 24px'
+            : 'background: #3C504D; color: #94a3b8; width: 24px; height: 24px; min-height: 24px; min-width: 24px'
+        "
+        @click="toggleOverlayNotifications"
+      >
+        <q-badge v-if="overlayUnreadCount > 0" color="positive" floating rounded style="font-size: 9px; padding: 1px 4px">
+          {{ overlayUnreadCount }}
+        </q-badge>
+        <q-tooltip>
+          {{
+            overlayNotificationsEnabled
+              ? "Notificações do chat liberadas — clique para fechar/silenciar"
+              : "Notificações do chat fechadas — clique para liberar"
+          }}
+        </q-tooltip>
+      </q-btn>
       <q-btn
         class="q-mr-md"
         color="indigo-6"
@@ -259,14 +301,14 @@
         </div>
       </div>
 
-      <!-- Floating Suporte CRD Live Chat Drawer (docked bottom-left so it never overlaps the remote bottom-right widget) -->
+      <!-- Floating Suporte CRD Live Chat Drawer (docked bottom-left above Mesh footer so it never overlaps remote widget) -->
       <div
-        v-if="showOverlayChat"
+        v-if="showOverlayChat && !overlayChatMinimized"
         class="column no-wrap shadow-14"
         style="
           position: fixed;
           left: 16px;
-          bottom: 16px;
+          bottom: 36px;
           width: 356px;
           max-height: 460px;
           z-index: 3500;
@@ -305,6 +347,19 @@
           </div>
           <div class="row items-center no-wrap" style="gap: 2px">
             <q-btn
+              dense
+              flat
+              round
+              size="xs"
+              :icon="overlayNotificationsEnabled ? 'notifications_active' : 'notifications_off'"
+              :style="{ color: overlayNotificationsEnabled ? '#95BF74' : '#94a3b8' }"
+              @click="toggleOverlayNotifications"
+            >
+              <q-tooltip>
+                {{ overlayNotificationsEnabled ? "Notificações liberadas (clique para silenciar)" : "Notificações fechadas (clique para liberar)" }}
+              </q-tooltip>
+            </q-btn>
+            <q-btn
               v-if="!overlayActive"
               dense
               flat
@@ -316,7 +371,28 @@
             >
               <q-tooltip>Exibir Atalho Suporte CRD no PC</q-tooltip>
             </q-btn>
-            <q-btn dense flat round size="xs" icon="close" style="color: #99DDC8" @click="showOverlayChat = false" />
+            <q-btn
+              dense
+              flat
+              round
+              size="xs"
+              icon="remove"
+              style="color: #99DDC8"
+              @click="minimizeOverlayChat"
+            >
+              <q-tooltip>Minimizar chat</q-tooltip>
+            </q-btn>
+            <q-btn
+              dense
+              flat
+              round
+              size="xs"
+              icon="close"
+              style="color: #99DDC8"
+              @click="closeOverlayChatPanel"
+            >
+              <q-tooltip>Fechar chat</q-tooltip>
+            </q-btn>
           </div>
         </div>
         <div style="height: 3px; background: linear-gradient(90deg, #99DDC8 0%, #95BF74 50%, #659B5E 100%)" />
@@ -349,7 +425,7 @@
                 style="font-size: 10px"
                 :style="{ color: msg.sender === 'tech' ? '#99DDC8' : '#1E332F' }"
               >
-                {{ msg.sender === "tech" ? `TI (${msg.author})` : msg.author }} • {{ msg.ts }}
+                {{ msg.sender === "tech" ? `TI (${msg.author})` : msg.author }} • {{ formatChatTime(msg) }}
               </div>
               <div style="white-space: pre-wrap; word-break: break-word">{{ msg.text }}</div>
             </div>
@@ -397,6 +473,106 @@
             style="background: #283F3B; color: #FFFFFF; padding: 5px 11px; border-radius: 7px"
             @click="sendOverlayMessage"
           />
+        </div>
+      </div>
+
+      <!-- Minimized Floating Chat Pill + Instant Incoming Message Notification Card -->
+      <div
+        v-if="overlayChatMinimized || overlayNotificationPreview"
+        class="column items-start"
+        style="position: fixed; left: 16px; bottom: 36px; z-index: 3500; gap: 8px; max-width: 340px"
+      >
+        <!-- Rich Notification Bubble when user sends a message while minimized/closed -->
+        <div
+          v-if="overlayNotificationPreview"
+          class="shadow-12 cursor-pointer"
+          style="
+            width: 320px;
+            border-radius: 11px;
+            overflow: hidden;
+            border: 1.5px solid #659B5E;
+            background: #FFFFFF;
+          "
+          @click="openOverlayChatWithFocus"
+        >
+          <div
+            class="row items-center justify-between q-px-sm q-py-xs"
+            style="background: linear-gradient(180deg, #1E332F 0%, #283F3B 100%); color: #FFFFFF"
+          >
+            <div class="row items-center no-wrap" style="gap: 6px">
+              <span style="width: 8px; height: 8px; border-radius: 50%; background: #95BF74; display: inline-block" />
+              <span class="text-caption text-weight-bold" style="color: #99DDC8">
+                Nova mensagem • {{ overlayNotificationPreview.author }}
+              </span>
+            </div>
+            <q-btn
+              dense
+              flat
+              round
+              size="xs"
+              icon="close"
+              style="color: #99DDC8"
+              @click.stop="overlayNotificationPreview = null"
+            />
+          </div>
+          <div class="q-px-sm q-py-xs row items-center justify-between no-wrap" style="gap: 8px">
+            <div style="color: #090C0B; font-size: 12.5px; line-height: 1.3; word-break: break-word">
+              {{ overlayNotificationPreview.text }}
+            </div>
+            <q-btn
+              dense
+              unelevated
+              no-caps
+              size="xs"
+              label="Responder"
+              style="background: #283F3B; color: #FFFFFF; padding: 3px 9px; border-radius: 6px; flex-shrink: 0"
+              @click.stop="openOverlayChatWithFocus"
+            />
+          </div>
+        </div>
+
+        <!-- Compact Minimized Pill (with mini bell toggle!) -->
+        <div
+          v-if="overlayChatMinimized"
+          class="row items-center no-wrap shadow-10 cursor-pointer q-pl-sm q-pr-sm q-py-xs"
+          style="
+            background: linear-gradient(180deg, #1E332F 0%, #283F3B 100%);
+            color: #FFFFFF;
+            border: 1.5px solid #99DDC8;
+            border-radius: 22px;
+            gap: 6px;
+          "
+          @click="openOverlayChatWithFocus"
+        >
+          <span
+            style="width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-left: 4px"
+            :style="{ background: overlayUnreadCount > 0 ? '#95BF74' : overlayActive ? '#99DDC8' : '#94a3b8' }"
+          />
+          <q-icon name="forum" size="15px" style="color: #99DDC8" />
+          <span class="text-caption text-weight-bold">Chat Suporte CRD</span>
+          <q-badge
+            v-if="overlayUnreadCount > 0"
+            color="positive"
+            text-color="white"
+            rounded
+            class="text-weight-bold"
+          >
+            {{ overlayUnreadCount }}
+          </q-badge>
+          <q-btn
+            dense
+            flat
+            round
+            size="xs"
+            :icon="overlayNotificationsEnabled ? 'notifications_active' : 'notifications_off'"
+            :style="{ color: overlayNotificationsEnabled ? '#95BF74' : '#94a3b8' }"
+            @click.stop="toggleOverlayNotifications"
+          >
+            <q-tooltip>
+              {{ overlayNotificationsEnabled ? "Notificações liberadas (clique para silenciar)" : "Notificações fechadas (clique para liberar)" }}
+            </q-tooltip>
+          </q-btn>
+          <q-icon name="expand_less" size="18px" style="color: #99DDC8" />
         </div>
       </div>
     </div>
@@ -449,12 +625,25 @@ export default {
     let didPauseOnExit = false;
 
     // Suporte CRD floating overlay & live chat state
+    const chatNotifStorageKey = "suporte_crd_chat_notifications";
+    const readSavedChatNotif = () => {
+      try {
+        if (typeof window === "undefined") return true;
+        const raw = window.localStorage.getItem(chatNotifStorageKey);
+        return raw === null ? true : raw === "1";
+      } catch {
+        return true;
+      }
+    };
     const overlaySessionId = ref("");
     const overlayActive = ref(false);
     const overlayDesktopConnected = ref(false);
     const overlayBusy = ref(false);
     const overlaySending = ref(false);
     const showOverlayChat = ref(false);
+    const overlayChatMinimized = ref(false);
+    const overlayNotificationsEnabled = ref(readSavedChatNotif());
+    const overlayNotificationPreview = ref(null);
     const overlayChatInput = ref("");
     const overlayMessages = ref([]);
     const overlayUnreadCount = ref(0);
@@ -468,11 +657,44 @@ export default {
     let overlayLastMsgId = 0;
     let overlayLastChatOpenSeq = 0;
     let overlayPollTimer = null;
+    let overlayNotifTimer = null;
     let overlaySyncInFlight = false;
     let suppressAutoLaunchUntilDisconnect = false;
     let didCloseOverlayOnExit = false;
+    let basePageTitle = "";
+
+    function formatChatTime(msg) {
+      if (msg && msg.ts_iso) {
+        try {
+          const d = new Date(msg.ts_iso);
+          if (!Number.isNaN(d.getTime())) {
+            return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          }
+        } catch {
+          // fallback to server ts
+        }
+      }
+      return msg?.ts || "";
+    }
+
+    function syncUnreadTabTitle() {
+      try {
+        if (typeof document === "undefined") return;
+        if (!basePageTitle && document.title) {
+          basePageTitle = document.title.replace(/^\(\d+\)\s*/, "");
+        }
+        if (overlayUnreadCount.value > 0) {
+          document.title = `(${overlayUnreadCount.value}) ${basePageTitle || "Suporte CRD"}`;
+        } else if (basePageTitle) {
+          document.title = basePageTitle;
+        }
+      } catch {
+        // ignore title errors
+      }
+    }
 
     function playChatChime() {
+      if (!overlayNotificationsEnabled.value) return;
       try {
         if (typeof window === "undefined") return;
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -500,9 +722,74 @@ export default {
       }
     }
 
+    function toggleOverlayNotifications() {
+      const next = !overlayNotificationsEnabled.value;
+      overlayNotificationsEnabled.value = next;
+      try {
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem(chatNotifStorageKey, next ? "1" : "0");
+          if (next && "Notification" in window && window.Notification.permission === "default") {
+            window.Notification.requestPermission().catch(() => {});
+          }
+        }
+      } catch {
+        // ignore storage/notification errors
+      }
+      if (!next) {
+        overlayNotificationPreview.value = null;
+        if (overlayNotifTimer) {
+          clearTimeout(overlayNotifTimer);
+          overlayNotifTimer = null;
+        }
+        notifyWarning("Notificações do chat fechadas/silenciadas (clique no sino para liberar novamente).");
+      } else {
+        playChatChime();
+        notifySuccess("Notificações do chat liberadas!");
+      }
+    }
+
+    function triggerIncomingUserNotification(author, text, ts) {
+      if (!overlayNotificationsEnabled.value) return;
+      playChatChime();
+      overlayNotificationPreview.value = { author, text, ts };
+      if (!showOverlayChat.value) {
+        overlayChatMinimized.value = true;
+      }
+      if (overlayNotifTimer) clearTimeout(overlayNotifTimer);
+      overlayNotifTimer = setTimeout(() => {
+        overlayNotificationPreview.value = null;
+        overlayNotifTimer = null;
+      }, 12000);
+      try {
+        if (
+          typeof window !== "undefined" &&
+          typeof document !== "undefined" &&
+          document.hidden &&
+          "Notification" in window &&
+          window.Notification.permission === "granted"
+        ) {
+          const n = new window.Notification(`Suporte CRD — ${author}`, { body: text });
+          n.onclick = () => {
+            window.focus();
+            openOverlayChatWithFocus();
+            n.close();
+          };
+        }
+      } catch {
+        // ignore native notification errors
+      }
+    }
+
     function openOverlayChatWithFocus() {
       showOverlayChat.value = true;
+      overlayChatMinimized.value = false;
+      overlayNotificationPreview.value = null;
+      if (overlayNotifTimer) {
+        clearTimeout(overlayNotifTimer);
+        overlayNotifTimer = null;
+      }
       overlayUnreadCount.value = 0;
+      syncUnreadTabTitle();
       scrollOverlayChatBottom();
       nextTick(() => {
         if (chatInputRef.value && typeof chatInputRef.value.focus === "function") {
@@ -511,10 +798,26 @@ export default {
       });
     }
 
+    function minimizeOverlayChat() {
+      showOverlayChat.value = true;
+      overlayChatMinimized.value = true;
+      overlayNotificationPreview.value = null;
+    }
+
+    function closeOverlayChatPanel() {
+      showOverlayChat.value = false;
+      overlayChatMinimized.value = false;
+      overlayNotificationPreview.value = null;
+    }
+
     function stopOverlayPolling() {
       if (overlayPollTimer) {
         clearInterval(overlayPollTimer);
         overlayPollTimer = null;
+      }
+      if (overlayNotifTimer) {
+        clearTimeout(overlayNotifTimer);
+        overlayNotifTimer = null;
       }
     }
 
@@ -527,23 +830,32 @@ export default {
 
     function appendOverlayMessages(list) {
       if (!Array.isArray(list) || list.length === 0) return;
-      let addedUserMsg = false;
+      let lastUserMsg = null;
       for (const m of list) {
         const id = Number(m?.id || 0);
         if (id > overlayLastMsgId) {
           overlayLastMsgId = id;
           overlayMessages.value.push(m);
-          if (m.sender === "user") addedUserMsg = true;
+          if (m.sender === "user") lastUserMsg = m;
         }
       }
-      if (addedUserMsg) {
-        playChatChime();
-        if (!showOverlayChat.value) {
-          openOverlayChatWithFocus();
-          notifySuccess(`Nova mensagem no chat Suporte CRD (${agentHostname.value || "usuário"})!`);
+      const isExpanded = showOverlayChat.value && !overlayChatMinimized.value;
+      if (lastUserMsg) {
+        if (isExpanded) {
+          playChatChime();
+          scrollOverlayChatBottom();
+        } else {
+          overlayUnreadCount.value += 1;
+          syncUnreadTabTitle();
+          triggerIncomingUserNotification(
+            lastUserMsg.author || agentHostname.value || "Usuário",
+            lastUserMsg.text || "",
+            formatChatTime(lastUserMsg),
+          );
         }
+      } else if (isExpanded) {
+        scrollOverlayChatBottom();
       }
-      if (showOverlayChat.value) scrollOverlayChatBottom();
     }
 
     async function runOverlaySyncTick() {
@@ -580,6 +892,7 @@ export default {
           return;
         }
         if (res.session_id && (res.status === "active" || res.status === "standby")) {
+          const hadMessagesBefore = overlayLastMsgId;
           if (res.session_id !== overlaySessionId.value) {
             attachSupportSession(res, false);
           } else {
@@ -590,9 +903,20 @@ export default {
           const seq = Number(res.chat_open_seq || 0);
           if (seq > overlayLastChatOpenSeq) {
             overlayLastChatOpenSeq = seq;
-            if (!showOverlayChat.value) {
-              playChatChime();
-              openOverlayChatWithFocus();
+            const noNewUserMsgJustHandled = overlayLastMsgId === hadMessagesBefore;
+            if (!showOverlayChat.value && !overlayChatMinimized.value) {
+              if (overlayNotificationsEnabled.value) {
+                playChatChime();
+                openOverlayChatWithFocus();
+              } else {
+                overlayChatMinimized.value = true;
+              }
+            } else if (overlayChatMinimized.value && noNewUserMsgJustHandled && overlayNotificationsEnabled.value) {
+              triggerIncomingUserNotification(
+                agentHostname.value || "Usuário",
+                "Abriu o chat Suporte CRD e aguarda contato.",
+                new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+              );
             }
           }
           return;
@@ -624,6 +948,7 @@ export default {
       overlayLastMsgId = 0;
       overlayLastChatOpenSeq = Number(sess.chat_open_seq || 0);
       overlayUnreadCount.value = 0;
+      syncUnreadTabTitle();
       if (Array.isArray(sess.messages) && sess.messages.length > 0) {
         appendOverlayMessages(sess.messages);
       }
@@ -633,8 +958,8 @@ export default {
     }
 
     function toggleOverlayChat() {
-      if (showOverlayChat.value) {
-        showOverlayChat.value = false;
+      if (showOverlayChat.value && !overlayChatMinimized.value) {
+        minimizeOverlayChat();
       } else {
         openOverlayChatWithFocus();
       }
@@ -854,6 +1179,7 @@ export default {
         useMeta({
           title: `${data.hostname} - ${data.client} - ${data.site} | Suporte CRD`,
         });
+        basePageTitle = `${data.hostname} - ${data.client} - ${data.site} | Suporte CRD`;
 
         // If NATS is reachable but Mesh binary/registration is broken/missing, attempt 1 auto-repair seamlessly
         // (never auto-repair when intentionally in permanent banking pause)
@@ -1086,6 +1412,9 @@ export default {
       overlayBusy,
       overlaySending,
       showOverlayChat,
+      overlayChatMinimized,
+      overlayNotificationsEnabled,
+      overlayNotificationPreview,
       overlayChatInput,
       overlayMessages,
       overlayUnreadCount,
@@ -1103,6 +1432,11 @@ export default {
       resumeMeshContinuous,
       wakeTemporarilyFromPermanent,
       toggleOverlayChat,
+      openOverlayChatWithFocus,
+      minimizeOverlayChat,
+      closeOverlayChatPanel,
+      toggleOverlayNotifications,
+      formatChatTime,
       relaunchSupportOverlay,
       dismissSupportOverlay,
       sendOverlayMessage,

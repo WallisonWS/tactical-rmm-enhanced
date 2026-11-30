@@ -829,6 +829,7 @@ export interface SupportOverlayMessage {
   author: string;
   text: string;
   ts: string;
+  ts_iso?: string;
 }
 
 export interface SupportOverlaySession {
