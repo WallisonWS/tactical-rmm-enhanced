@@ -823,6 +823,114 @@ export async function saveMeshCategoryNote(note: string): Promise<MeshCategoryNo
   };
 }
 
+export interface SupportOverlayMessage {
+  id: number;
+  sender: "tech" | "user";
+  author: string;
+  text: string;
+  ts: string;
+}
+
+export interface SupportOverlaySession {
+  session_id: string;
+  agent_id?: string;
+  hostname?: string;
+  brand_name?: string;
+  org_name?: string;
+  technician?: string;
+  status: "active" | "closed" | "unsupported";
+  started_at?: string;
+  dispatched?: boolean;
+  message?: string;
+  messages: SupportOverlayMessage[];
+}
+
+export async function launchSupportOverlay(
+  agentId: string,
+  options?: { async?: boolean; brand_name?: string; org_name?: string },
+): Promise<SupportOverlaySession> {
+  const { data } = await axios.post(`/agents/${agentId}/support-overlay/`, {
+    action: "launch",
+    ...(options || {}),
+  });
+  return {
+    session_id: data?.session_id || "",
+    status: data?.status || "active",
+    brand_name: data?.brand_name || "Suporte CRD",
+    org_name: data?.org_name || "TI CRD MEDICINA DIAGNÓSTICA",
+    technician: data?.technician || "",
+    dispatched: Boolean(data?.dispatched),
+    message: data?.message || "",
+    messages: Array.isArray(data?.messages) ? data.messages : [],
+  };
+}
+
+export async function heartbeatSupportOverlay(
+  agentId: string,
+  sessionId: string,
+  since = 0,
+): Promise<SupportOverlaySession> {
+  const { data } = await axios.post(`/agents/${agentId}/support-overlay/`, {
+    action: "heartbeat",
+    session_id: sessionId,
+    since,
+  });
+  return {
+    session_id: data?.session_id || sessionId,
+    status: data?.status || "closed",
+    brand_name: data?.brand_name || "Suporte CRD",
+    org_name: data?.org_name || "TI CRD MEDICINA DIAGNÓSTICA",
+    technician: data?.technician || "",
+    messages: Array.isArray(data?.messages) ? data.messages : [],
+  };
+}
+
+export async function sendSupportOverlayChat(
+  agentId: string,
+  sessionId: string,
+  text: string,
+): Promise<{ status: string; message?: SupportOverlayMessage }> {
+  const { data } = await axios.post(`/agents/${agentId}/support-overlay/`, {
+    action: "send_message",
+    session_id: sessionId,
+    text,
+  });
+  return {
+    status: data?.status || "active",
+    message: data?.message,
+  };
+}
+
+export async function closeSupportOverlay(
+  agentId: string,
+  sessionId: string,
+  keepalive = false,
+): Promise<{ status: string; message?: string }> {
+  const payload = {
+    action: "close",
+    session_id: sessionId,
+    force_kill: true,
+  };
+  if (keepalive && typeof fetch !== "undefined") {
+    const token = useAuthStore().token;
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Token ${token}`;
+    await fetch(`${getBaseUrl()}/agents/${agentId}/support-overlay/`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      keepalive: true,
+      credentials: "include",
+    });
+    return { status: "closed" };
+  }
+  const { data } = await axios.post(`/agents/${agentId}/support-overlay/`, payload);
+  return {
+    status: data?.status || "closed",
+    message: data?.message || "Atalho Suporte CRD fechado.",
+  };
+}
+
 export async function pauseAgentMeshForBanking(
   agentId: string,
   keepalive = false,

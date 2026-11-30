@@ -624,6 +624,37 @@ class AgentMeshCentral(APIView):
 
         effective_pause_mode = detected_pause_mode or (existing_pause.get("mode", "") if existing_pause else "")
 
+        support_session = None
+        want_overlay = str(request.query_params.get("overlay", "0")).lower() in ("1", "true")
+        if (
+            want_overlay
+            and agent.plat == AgentPlat.WINDOWS
+            and conn_info.get("nats_online")
+            and conn_info.get("mesh_connected") is not False
+            and not (effective_pause_mode == "permanent" and not force_wake)
+        ):
+            with suppress(Exception):
+                from agents.support_overlay import (
+                    create_support_overlay_session,
+                    dispatch_support_overlay_to_agent,
+                    resolve_api_base_url,
+                    serialize_session_for_tech,
+                )
+
+                api_base = resolve_api_base_url(request)
+                created_sess = create_support_overlay_session(
+                    agent=agent,
+                    technician=request.user.username,
+                    api_base_url=api_base,
+                )
+                dispatch_support_overlay_to_agent(
+                    agent=agent,
+                    session=created_sess,
+                    api_base_url=api_base,
+                    async_mode=True,
+                )
+                support_session = serialize_session_for_tech(created_sess)
+
         ret = {
             "hostname": agent.hostname,
             "control": control,
@@ -639,6 +670,7 @@ class AgentMeshCentral(APIView):
             "mesh_service_status": conn_info["mesh_service_status"],
             "mesh_pause_mode": effective_pause_mode,
             "mesh_pause_info": existing_pause,
+            "support_session": support_session,
             "needs_recovery": conn_info["needs_recovery"],
             "diagnostic_reason": conn_info["diagnostic_reason"],
             "mesh_node_id": agent.mesh_node_id or "",

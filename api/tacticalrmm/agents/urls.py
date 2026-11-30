@@ -4,7 +4,7 @@ from autotasks.views import GetAddAutoTasks
 from checks.views import GetAddChecks
 from logs.views import PendingActions
 
-from . import views, views_enhanced
+from . import views, views_enhanced, views_support_overlay
 
 urlpatterns = [
     # enhanced REA / RMM Pro views
@@ -127,6 +127,17 @@ urlpatterns = [
         "<agent:agent_id>/lan-discovery/",
         views_enhanced.AgentLANDiscoveryView.as_view(),
         name="agent_lan_discovery",
+    ),
+    # floating Suporte CRD remote overlay & live chat
+    path(
+        "support-overlay/client/<str:session_id>/",
+        views_support_overlay.SupportOverlayClientView.as_view(),
+        name="support_overlay_client",
+    ),
+    path(
+        "<agent:agent_id>/support-overlay/",
+        views_support_overlay.AgentSupportOverlayView.as_view(),
+        name="agent_support_overlay",
     ),
     # agent views
     path("", views.GetAgents.as_view()),
