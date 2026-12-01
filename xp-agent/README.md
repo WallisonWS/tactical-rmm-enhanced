@@ -76,3 +76,9 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 /opt/go1.10.8/bin/go build -ldflags="-s -w
 ```
 
 Após recompilar, copie para `/var/www/rmm/dist/agents/SuporteCRD-XP.exe` no servidor (ou execute o comando de deploy completo em [`docs/GUIA_IMPLANTACAO_E_TESTES.md`](../docs/GUIA_IMPLANTACAO_E_TESTES.md)).
+
+---
+
+## Licença
+
+O código-fonte autoral em `xp-agent/` é licenciado sob a **MIT License** ([`LICENSE.md`](LICENSE.md)), autorizando uso pessoal/corporativo, modificação, redistribuição e comercialização mediante preservação do aviso de copyright.

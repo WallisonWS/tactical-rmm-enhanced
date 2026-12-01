@@ -81,8 +81,52 @@ Plataforma corporativa completa de **Monitoramento e Gerenciamento Remoto (RMM)*
 
 ---
 
+## Instalação Passo a Passo (Servidor e Agentes)
+
+### 1. Requisitos do Servidor
+- **Sistema Operacional Linux:** Debian `11 / 12 / 13`, Ubuntu `20.04 / 22.04 / 24.04 / 26.04` ou Fedora / Rocky / AlmaLinux `38–42+` (64-bit).
+- **Hardware recomendado:** mínimo `4 GB RAM` (recomendado `8 GB`), `2+ vCPUs` e `30+ GB` de disco.
+- **DNS e Portas:** 3 subdomínios apontando para o servidor (`rmm.seudominio.com`, `api.seudominio.com`, `mesh.seudominio.com`) e portas TCP `80`, `443` e `4222` liberadas.
+
+### 2. Instalar o Servidor (1 comando após clonar)
+```bash
+git clone https://github.com/WallisonWS/tactical-rmm-enhanced.git
+cd tactical-rmm-enhanced
+chmod +x install.sh update.sh
+./install.sh
+```
+> **Ambiente interno / laboratório (sem domínio público ou SSL autoassinado):**
+> ```bash
+> ./install.sh --insecure --skip-ram-check
+> ```
+
+### 3. Instalar Agentes nos Computadores
+1. **Windows 10 / 11 / Server e Linux (Ubuntu, Debian, Fedora):**
+   - Acesse o painel web → menu **Agentes → `Instalar Agente`**, escolha o Cliente/Unidade e o sistema operacional, e execute o instalador gerado (`.ps1`, `.exe` ou `.sh` para Linux).
+   - Em ambientes com Active Directory, use **Agentes → `Auditoria AD × Tactical`** para instalar em lote via Push Remoto ou publicar GPO.
+2. **Windows XP (32-bit via Pen Drive):**
+   - Acesse **Agentes → `Instalar Agente Windows XP (Pen Drive)`**, escolha Cliente/Unidade e baixe `SuporteCRD-XP-<Site>.zip`.
+   - Extraia **todos os 5 arquivos** para uma pasta no pen drive e execute **`Instalar_Suporte_CRD_XP.bat`** na máquina Windows XP.
+
+> Para o comando completo de atualização em produção (sem perda de `env-config.js` e binários) e checklist de testes, consulte [`docs/GUIA_IMPLANTACAO_E_TESTES.md`](docs/GUIA_IMPLANTACAO_E_TESTES.md).
+
+---
+
 ## Documentação Detalhada
 
 - **[Guia Completo de Implantação, Atualização e Testes](docs/GUIA_IMPLANTACAO_E_TESTES.md)** — Instalação do servidor (Debian, Ubuntu, Fedora e Windows), deploy seguro em produção, instalação de agentes modernos e Windows XP, e checklist de validação.
 - **[Documentação Técnica do Agente Windows XP (`xp-agent/`)](xp-agent/README.md)** — Arquitetura Win32/Go 1.10.8, TLS 1.2 embarcado, protocolo de streaming/input/CMD, recompilação e diagnóstico.
 - **[Dossiê de Engenharia Reversa REA](docs/REA_REVERSE_ENGINEERING_DOSSIER.md)** — Mapeamento estrutural original e ledger de evidências ([`docs/rea_evidence_ledger.json`](docs/rea_evidence_ledger.json)).
+
+---
+
+## Licenciamento e Direitos de Uso
+
+Este repositório adota licenciamento transparente separando os módulos autorais independentes da base upstream:
+
+| Escopo | Licença | Direitos Principais |
+| :--- | :--- | :--- |
+| **Módulos 100% autorais independentes** (ex.: [`xp-agent/`](xp-agent/)) | **MIT License** ([`xp-agent/LICENSE.md`](xp-agent/LICENSE.md)) | **Uso, modificação, distribuição e venda comercial autorizados** quando usados/distribuídos de forma independente, preservando o aviso de copyright. |
+| **Plataforma base e obras derivadas do Tactical RMM** (`api/`, `web/`, `rmmagent/`, `natsapi/`) | **Tactical RMM License v1.0** ([`LICENSE.md`](LICENSE.md)) | Uso gratuito para gestão **interna (*in-house*)** e **prestação de serviços gerenciados de TI (MSP)** a clientes. Venda direta do software base/derivado ou SaaS requer autorização prévia da **AmidaWare Inc.** |
+
+Consulte os detalhes completos em [`LICENSE_CUSTOM_MODULES.md`](LICENSE_CUSTOM_MODULES.md) e [`LICENSE.md`](LICENSE.md).
