@@ -112,8 +112,22 @@ chmod +x install.sh update.sh
 
 ---
 
+## Como Utilizar no Dia a Dia (Resumo Rápido)
+
+1. **Primeiro acesso:** entre no painel, escolha o idioma (`PT / EN / ES`) e a paleta claro/escuro no canto superior direito, e cadastre seus **Clientes** e **Unidades/Sites**.
+2. **Acesso Remoto (Windows 10/11/Server):** clique em **Assumir Controle** → **`Conectar`** para abrir o widget flutuante na tela do usuário, conversar pelo **Chat ao Vivo** (minimizável + sino `🔔`/`🔕`) e desenhar na tela com **`Anotar`** (`Ctrl+Z` / `C` / `ESC`).
+3. **Modo Bancos:** em PCs com módulo de segurança bancário, clique com o botão direito → **Pausar Mesh** (temporário ou permanente) e acompanhe tudo no filtro rápido **`Mesh Desativado`**.
+4. **Windows XP:** gere o `.zip` em **Agentes → `Instalar Agente Windows XP (Pen Drive)`**, extraia no pen drive e execute **`Instalar_Suporte_CRD_XP.bat`** no XP — depois controle a tela e o **CMD XP** direto pelo navegador.
+5. **AD, Inventário e Relatórios:** use **Auditoria AD × Tactical** para instalar agentes faltantes por Push/GPO, **Inventário & Patrimônio** para gerenciar PCs e ativos de rede (com importação CSV) e **Relatórios** para exportar Excel/PDF por unidade.
+6. **Diagnóstico em Segundo Plano:** selecione qualquer máquina e use as 6 abas inferiores (*Telemetria ao Vivo*, *Segurança & EDR*, *Rede & Portas*, *Auto-Cura & IA*, *RDP & Link HA* e *Suporte TI & Hardware*).
+
+> **Tutorial completo ilustrado em passos:** leia o **[Manual de Uso Passo a Passo (`docs/MANUAL_DE_USO.md`)](docs/MANUAL_DE_USO.md)**.
+
+---
+
 ## Documentação Detalhada
 
+- **[Manual de Uso Passo a Passo](docs/MANUAL_DE_USO.md)** — Tutorial completo de operação diária para técnicos e administradores (Take Control, Chat, Anotação, Modo Bancos, Windows XP, AD/GPO, Inventário/Patrimônio, Relatórios, CLI Central e 6 abas Enterprise).
 - **[Guia Completo de Implantação, Atualização e Testes](docs/GUIA_IMPLANTACAO_E_TESTES.md)** — Instalação do servidor (Debian, Ubuntu, Fedora e Windows), deploy seguro em produção, instalação de agentes modernos e Windows XP, e checklist de validação.
 - **[Documentação Técnica do Agente Windows XP (`xp-agent/`)](xp-agent/README.md)** — Arquitetura Win32/Go 1.10.8, TLS 1.2 embarcado, protocolo de streaming/input/CMD, recompilação e diagnóstico.
 - **[Dossiê de Engenharia Reversa REA](docs/REA_REVERSE_ENGINEERING_DOSSIER.md)** — Mapeamento estrutural original e ledger de evidências ([`docs/rea_evidence_ledger.json`](docs/rea_evidence_ledger.json)).
