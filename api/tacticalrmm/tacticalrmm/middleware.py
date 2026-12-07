@@ -29,6 +29,7 @@ EXCLUDE_PATHS = (
     "/agents/installer",
     "/agents/support-overlay/client",
     "/agents/xp-agent",
+    "/agents/mobile-agent",
     "/api/schema",
     "/accounts/ssoproviders/token",
     "/_allauth/browser/v1/config",

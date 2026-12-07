@@ -16,9 +16,60 @@
       <q-btn
         dense
         unelevated
+        color="light-blue-8"
+        icon="monitor"
+        label="Escanear Monitores"
+        no-caps
+        class="q-mr-xs q-px-sm"
+        :loading="scanningFleetMonitors"
+        @click="runFleetMonitorScan"
+      >
+        <q-tooltip>Detectar automaticamente TODAS as telas/monitores conectados nos PCs online da seleção (marca, modelo, polegadas, série)</q-tooltip>
+      </q-btn>
+      <q-btn
+        dense
+        unelevated
+        color="deep-purple-7"
+        icon="qr_code_2"
+        label="Vincular Celular (QR)"
+        no-caps
+        class="q-mr-xs q-px-sm"
+        @click="openMobileEnrollDialog()"
+      >
+        <q-tooltip>Gerar QR Code / Agente Mobile para Android e iPhone com controle automático Na Unidade / Saiu da Unidade</q-tooltip>
+      </q-btn>
+      <q-btn
+        dense
+        outline
+        color="teal-2"
+        icon="wifi_find"
+        label="Presença Wi-Fi"
+        no-caps
+        class="q-mr-xs q-px-sm"
+        :loading="scanningMobilePresence"
+        @click="runMobilePresenceScan"
+      >
+        <q-tooltip>Verificar automaticamente na rede Wi-Fi da unidade quais celulares (Android e iPhone) estão presentes agora</q-tooltip>
+      </q-btn>
+      <q-btn
+        dense
+        outline
+        color="lime-3"
+        icon="auto_fix_high"
+        label="Auto-Setor AD"
+        no-caps
+        class="q-mr-xs q-px-sm"
+        :loading="autoFillingSectors"
+        @click="runAutoFillSectors"
+      >
+        <q-tooltip>Preencher automaticamente Setor/Localização vazios usando OU do AD e nome do PC (não sobrescreve o que já foi preenchido)</q-tooltip>
+      </q-btn>
+      <q-btn
+        dense
+        unelevated
         color="positive"
         icon="add_circle"
-        label="Incluir Ativo / Passivo Manual"
+        label="Incluir Manual"
         no-caps
         class="q-mr-xs q-px-sm"
         @click="openCreateManual"
@@ -28,7 +79,7 @@
         unelevated
         color="indigo-6"
         icon="upload_file"
-        label="Importar CSV / Advanced IP Scanner"
+        label="Importar CSV"
         no-caps
         class="q-mr-xs q-px-sm"
         @click="openImportDialog"
@@ -38,7 +89,7 @@
         outline
         color="teal-2"
         icon="download"
-        :label="`Exportar Excel (${filteredRows.length})`"
+        :label="`Excel (${filteredRows.length})`"
         no-caps
         class="q-mr-xs q-px-sm"
         :disable="!filteredRows.length"
@@ -49,7 +100,7 @@
         outline
         color="amber-3"
         icon="print"
-        :label="`Imprimir / PDF (${filteredRows.length})`"
+        :label="`PDF (${filteredRows.length})`"
         no-caps
         class="q-mr-xs q-px-sm"
         :disable="!filteredRows.length"
@@ -108,6 +159,36 @@
           >
             <div class="text-caption" :class="$q.dark.isActive ? 'text-grey-4' : 'text-grey-7'" style="font-size: 11px">Sem Agente (Rede/Clín.)</div>
             <div class="text-h6 text-weight-bold text-orange-6">{{ scopedSummary.agentless_total }}</div>
+          </q-card>
+        </div>
+        <div class="col-6 col-sm-3 col-md">
+          <q-card
+            flat
+            bordered
+            class="text-center q-pa-xs cursor-pointer"
+            :class="$q.dark.isActive ? 'bg-blue-grey-10' : 'bg-white'"
+            @click="quickFilterCategory('monitor')"
+          >
+            <div class="text-caption" :class="$q.dark.isActive ? 'text-grey-4' : 'text-grey-7'" style="font-size: 11px">Monitores / Telas</div>
+            <div class="text-h6 text-weight-bold text-indigo-4">{{ scopedSummary.monitores }}</div>
+          </q-card>
+        </div>
+        <div class="col-6 col-sm-3 col-md">
+          <q-card
+            flat
+            bordered
+            class="text-center q-pa-xs cursor-pointer"
+            :class="$q.dark.isActive ? 'bg-blue-grey-10' : 'bg-white'"
+            @click="quickFilterCategory('celular_mobile')"
+          >
+            <div class="text-caption" :class="$q.dark.isActive ? 'text-grey-4' : 'text-grey-7'" style="font-size: 11px">Celulares / Mobile</div>
+            <div class="text-h6 text-weight-bold text-pink-4">
+              {{ scopedSummary.celulares_mobile }}
+              <span v-if="scopedSummary.celulares_mobile > 0" class="text-caption" style="font-size: 10px">
+                <span class="text-positive">{{ scopedSummary.celulares_na_unidade }} unid.</span>
+                <span v-if="scopedSummary.celulares_fora_unidade > 0" class="text-deep-orange-4"> / {{ scopedSummary.celulares_fora_unidade }} fora</span>
+              </span>
+            </div>
           </q-card>
         </div>
         <div class="col-6 col-sm-3 col-md">
@@ -338,11 +419,18 @@
         </template>
 
         <template v-slot:body-cell-name="props">
-          <q-td :props="props" style="max-width: 340px; white-space: normal">
+          <q-td :props="props" style="max-width: 360px; white-space: normal">
             <div class="text-weight-bold">
               {{ props.row.name }}
               <q-badge
-                v-if="!props.row.has_agent && props.row.matched_agent_id"
+                v-if="props.row.category === 'monitor' && props.row.matched_agent_hostname"
+                color="indigo-7"
+                class="q-ml-xs"
+              >
+                PC: {{ props.row.matched_agent_hostname }}
+              </q-badge>
+              <q-badge
+                v-else-if="!props.row.has_agent && props.row.matched_agent_id && props.row.category !== 'celular_mobile'"
                 color="positive"
                 class="q-ml-xs"
               >
@@ -352,6 +440,35 @@
             <div class="text-caption text-grey-5">
               {{ props.row.asset_subtype || "-" }}
               <span v-if="extractRowFunction(props.row)"> &bull; {{ extractRowFunction(props.row) }}</span>
+            </div>
+            <!-- Connected Monitors Summary directly on the PC row -->
+            <div
+              v-if="props.row.has_agent && props.row.monitors && props.row.monitors.length > 0"
+              class="row items-center wrap q-mt-xs"
+              style="gap: 4px"
+            >
+              <q-badge color="indigo-8" text-color="white" style="font-size: 10px; border-radius: 4px">
+                <q-icon name="monitor" size="11px" class="q-mr-xs" />
+                {{ props.row.monitors.length }} {{ props.row.monitors.length === 1 ? "Tela" : "Telas" }}
+              </q-badge>
+              <span
+                v-for="(m, mi) in props.row.monitors"
+                :key="mi"
+                class="text-caption"
+                style="font-size: 10.5px; color: #99DDC8"
+              >
+                {{ m.short_label }}<span v-if="mi < props.row.monitors.length - 1"> &bull;</span>
+              </span>
+            </div>
+            <!-- Mobile IMEI / Phone Line info -->
+            <div
+              v-if="props.row.category === 'celular_mobile' && (props.row.mobile_presence?.imei || props.row.mobile_presence?.phone_number)"
+              class="text-caption text-grey-5"
+              style="font-size: 10.5px"
+            >
+              <span v-if="props.row.mobile_presence?.phone_number">Linha: {{ props.row.mobile_presence.phone_number }}</span>
+              <span v-if="props.row.mobile_presence?.phone_number && props.row.mobile_presence?.imei"> &bull; </span>
+              <span v-if="props.row.mobile_presence?.imei">IMEI: {{ props.row.mobile_presence.imei }}</span>
             </div>
           </q-td>
         </template>
@@ -416,24 +533,118 @@
 
         <template v-slot:body-cell-status_source="props">
           <q-td :props="props">
-            <q-badge
-              v-if="props.row.has_agent"
-              :color="props.row.status === 'online' ? 'positive' : props.row.status === 'overdue' ? 'negative' : 'warning'"
-              :text-color="props.row.status === 'offline' ? 'black' : 'white'"
-            >
-              Agente {{ props.row.status === "online" ? "Online" : props.row.status === "overdue" ? "Vencido" : "Offline" }}
-            </q-badge>
-            <q-badge v-else color="blue-grey-7">
-              {{ sourceLabel(props.row.source) }}
-            </q-badge>
-            <div class="text-caption text-grey-5" v-if="!props.row.has_agent">
-              Status: {{ props.row.status || "ativo" }}
-            </div>
+            <!-- Mobile Live Presence Badge -->
+            <template v-if="props.row.category === 'celular_mobile' && props.row.mobile_presence">
+              <q-badge
+                :color="
+                  props.row.mobile_presence.presence_state === 'na_unidade'
+                    ? 'positive'
+                    : props.row.mobile_presence.presence_state === 'fora_unidade'
+                      ? 'deep-orange-8'
+                      : 'blue-grey-7'
+                "
+                text-color="white"
+              >
+                {{ props.row.mobile_presence.presence_label }}
+                <q-tooltip>{{ props.row.mobile_presence.presence_reason }}</q-tooltip>
+              </q-badge>
+              <div class="text-caption text-grey-5" style="font-size: 10.5px">
+                <span v-if="props.row.mobile_presence.battery_percent !== null">
+                  🔋 {{ props.row.mobile_presence.battery_percent }}%{{ props.row.mobile_presence.is_charging ? "⚡" : "" }}
+                </span>
+                <span v-if="props.row.mobile_presence.wifi_ssid"> &bull; {{ props.row.mobile_presence.wifi_ssid }}</span>
+              </div>
+            </template>
+            <!-- Monitor Status Badge -->
+            <template v-else-if="props.row.category === 'monitor'">
+              <q-badge :color="props.row.status === 'desconectado' ? 'deep-orange-8' : 'indigo-7'" text-color="white">
+                {{ props.row.status === "desconectado" ? "Desconectado" : sourceLabel(props.row.source) }}
+              </q-badge>
+              <div class="text-caption text-grey-5" style="font-size: 10.5px">
+                {{ props.row.status === "desconectado" ? "Verificar local" : "Conectado" }}
+              </div>
+            </template>
+            <!-- Standard Agent / Assetless Badges -->
+            <template v-else>
+              <q-badge
+                v-if="props.row.has_agent"
+                :color="props.row.status === 'online' ? 'positive' : props.row.status === 'overdue' ? 'negative' : 'warning'"
+                :text-color="props.row.status === 'offline' ? 'black' : 'white'"
+              >
+                Agente {{ props.row.status === "online" ? "Online" : props.row.status === "overdue" ? "Vencido" : "Offline" }}
+              </q-badge>
+              <q-badge v-else color="blue-grey-7">
+                {{ sourceLabel(props.row.source) }}
+              </q-badge>
+              <div class="text-caption text-grey-5" v-if="!props.row.has_agent">
+                Status: {{ props.row.status || "ativo" }}
+              </div>
+            </template>
           </q-td>
         </template>
 
         <template v-slot:body-cell-actions="props">
           <q-td :props="props" class="text-right no-wrap">
+            <!-- Quick Single-PC Monitor Scan -->
+            <q-btn
+              v-if="props.row.has_agent && props.row.agent_id && props.row.status === 'online'"
+              dense
+              flat
+              size="sm"
+              color="light-blue-4"
+              icon="screen_search_desktop"
+              :loading="scanningAgentId === props.row.agent_id"
+              @click="runSingleAgentMonitorScan(props.row)"
+            >
+              <q-tooltip>Escanear monitores conectados neste PC</q-tooltip>
+            </q-btn>
+            <!-- Mobile Actions: QR Pair + History/Checkout + GPS Map -->
+            <q-btn
+              v-if="props.row.category === 'celular_mobile' && props.row.asset_id"
+              dense
+              flat
+              size="sm"
+              color="deep-purple-4"
+              icon="qr_code_2"
+              @click="openMobileEnrollDialog(props.row)"
+            >
+              <q-tooltip>Gerar QR Code para vincular este celular</q-tooltip>
+            </q-btn>
+            <q-btn
+              v-if="props.row.category === 'celular_mobile' && props.row.asset_id"
+              dense
+              flat
+              size="sm"
+              color="teal-4"
+              icon="history"
+              @click="openHistoryDialog(props.row)"
+            >
+              <q-tooltip>Histórico de Entradas/Saídas e Registrar Retirada/Devolução</q-tooltip>
+            </q-btn>
+            <q-btn
+              v-if="props.row.category === 'celular_mobile' && props.row.mobile_presence?.gps_lat !== null && props.row.mobile_presence?.gps_lat !== undefined"
+              dense
+              flat
+              size="sm"
+              color="positive"
+              icon="place"
+              :href="`https://www.google.com/maps?q=${props.row.mobile_presence.gps_lat},${props.row.mobile_presence.gps_lng}`"
+              target="_blank"
+            >
+              <q-tooltip>Abrir última localização GPS no Google Maps</q-tooltip>
+            </q-btn>
+            <!-- Monitor Movement History -->
+            <q-btn
+              v-if="props.row.category === 'monitor' && Array.isArray(props.row.extra_data?.movement_history) && (props.row.extra_data?.movement_history as unknown[]).length > 0"
+              dense
+              flat
+              size="sm"
+              color="amber-4"
+              icon="swap_horiz"
+              @click="openHistoryDialog(props.row)"
+            >
+              <q-tooltip>Ver histórico de movimentação deste monitor</q-tooltip>
+            </q-btn>
             <q-btn
               dense
               flat
@@ -650,6 +861,18 @@
             </div>
           </div>
 
+          <div class="row q-col-gutter-sm" v-if="!form.agent_id && form.category === 'celular_mobile'">
+            <div class="col-12 col-sm-4">
+              <q-input v-model="form.imei" dense outlined label="IMEI do Aparelho" placeholder="Ex: 358912345678901" />
+            </div>
+            <div class="col-12 col-sm-4">
+              <q-input v-model="form.phone_number" dense outlined label="Linha / Chip (DDD+Número)" placeholder="Ex: (62) 99999-0000" />
+            </div>
+            <div class="col-12 col-sm-4">
+              <q-input v-model="form.unit_wifi_ssids" dense outlined label="Wi-Fi da Unidade (SSID)" placeholder="Ex: CRD-CORP, CRD-WIRELESS" />
+            </div>
+          </div>
+
           <q-input
             v-model="form.notes"
             type="textarea"
@@ -797,17 +1020,263 @@
         </q-card-actions>
       </q-card>
     </q-dialog>
+
+    <!-- Sub-Dialog 3: Vincular Celular (QR Code + APK Android 24h) -->
+    <q-dialog v-model="showMobileEnrollDialog">
+      <q-card style="width: 680px; max-width: 96vw; border-radius: 12px; overflow: hidden">
+        <q-bar style="background: linear-gradient(180deg, #1E332F 0%, #283F3B 100%); color: #FFFFFF">
+          <q-icon name="qr_code_2" style="color: #99DDC8" class="q-mr-xs" />
+          <div class="text-weight-bold">Vincular Celular / Tablet ao Inventário (Android &amp; iPhone)</div>
+          <q-space />
+          <q-btn dense flat icon="close" v-close-popup />
+        </q-bar>
+        <div style="height: 3px; background: linear-gradient(90deg, #99DDC8 0%, #95BF74 50%, #659B5E 100%)" />
+
+        <q-card-section class="q-pa-md q-gutter-y-sm">
+          <div class="row q-col-gutter-sm">
+            <div class="col-12 col-sm-6">
+              <q-select
+                v-model="mobileForm.site_id"
+                :options="siteSelectOptions"
+                emit-value
+                map-options
+                dense
+                outlined
+                label="Empresa / Unidade do Celular *"
+              />
+            </div>
+            <div class="col-12 col-sm-6">
+              <q-input
+                v-model="mobileForm.patrimonio"
+                dense
+                outlined
+                label="Nº de Patrimônio"
+                placeholder="Ex: PAT-CEL-001"
+              />
+            </div>
+            <div class="col-12 col-sm-6">
+              <q-input
+                v-model="mobileForm.device_label"
+                dense
+                outlined
+                label="Nome / Identificação do Celular"
+                placeholder="Ex: Celular Recepção 01 - Samsung A15"
+              />
+            </div>
+            <div class="col-12 col-sm-6">
+              <q-input
+                v-model="mobileForm.sector_location"
+                dense
+                outlined
+                label="Setor / Local"
+                placeholder="Ex: Recepção / Enfermagem / Diretoria"
+              />
+            </div>
+            <div class="col-12 col-sm-4">
+              <q-input
+                v-model="mobileForm.responsible"
+                dense
+                outlined
+                label="Responsável"
+                placeholder="Ex: Enf. Carla"
+              />
+            </div>
+            <div class="col-12 col-sm-4">
+              <q-input
+                v-model="mobileForm.phone_number"
+                dense
+                outlined
+                label="Número / Chip"
+                placeholder="(62) 99999-0000"
+              />
+            </div>
+            <div class="col-12 col-sm-4">
+              <q-input
+                v-model="mobileForm.imei"
+                dense
+                outlined
+                label="IMEI (opcional)"
+              />
+            </div>
+            <div class="col-12 col-sm-8">
+              <q-input
+                v-model="mobileForm.unit_wifi_ssids"
+                dense
+                outlined
+                label="Nome do Wi-Fi da Unidade (SSID, separado por vírgula)"
+                placeholder="Ex: CRD-CORP, CRD-WIRELESS (opcional)"
+              />
+            </div>
+            <div class="col-12 col-sm-4">
+              <q-input
+                v-model.number="mobileForm.timeout_minutes"
+                type="number"
+                dense
+                outlined
+                label="Alerta Fora (min)"
+                hint="Minutos sem Wi-Fi = Saiu"
+              />
+            </div>
+          </div>
+
+          <div class="row justify-end q-mt-xs">
+            <q-btn
+              unelevated
+              no-caps
+              icon="qr_code_2"
+              label="Gerar QR Code de Vínculo"
+              color="deep-purple-7"
+              :loading="generatingMobileQr"
+              @click="generateMobileQr"
+            />
+          </div>
+
+          <!-- Generated QR Code Area -->
+          <div
+            v-if="mobileQrDataUrl"
+            class="row q-col-gutter-md items-center q-pa-md q-mt-sm"
+            style="border-radius: 10px; background: rgba(101, 155, 94, 0.12); border: 1px solid #659B5E"
+          >
+            <div class="col-12 col-sm-5 text-center">
+              <img
+                :src="mobileQrDataUrl"
+                alt="QR Code Vínculo Celular"
+                style="width: 210px; height: 210px; background: #fff; padding: 8px; border-radius: 10px"
+              />
+            </div>
+            <div class="col-12 col-sm-7 q-gutter-y-xs">
+              <div class="text-subtitle2 text-weight-bold" style="color: #659B5E">
+                QR Code Pronto ({{ mobileQrResult?.site_label }})
+              </div>
+              <div class="text-caption" style="line-height: 1.5">
+                1. Conecte o celular no <b>Wi-Fi da unidade</b>.<br />
+                2. Aponte a câmera para o QR Code acima (ou instale o <b>APK Android 24h</b> para rastreamento automático em segundo plano).<br />
+                3. Toque em <b>Vincular Celular Agora</b> — ele já entra no inventário com detecção automática de <b>Na Unidade / Saiu da Unidade</b>!
+              </div>
+              <div class="row q-gutter-xs q-pt-xs">
+                <q-btn
+                  dense
+                  outline
+                  no-caps
+                  size="sm"
+                  color="teal-4"
+                  icon="content_copy"
+                  label="Copiar Link"
+                  @click="copyMobileEnrollUrl"
+                />
+                <q-btn
+                  v-if="mobileQrResult?.apk_ready && mobileQrResult?.apk_url"
+                  dense
+                  unelevated
+                  no-caps
+                  size="sm"
+                  color="positive"
+                  icon="android"
+                  label="Baixar APK Android (.apk)"
+                  :href="mobileQrResult.apk_url"
+                  target="_blank"
+                />
+              </div>
+            </div>
+          </div>
+        </q-card-section>
+      </q-card>
+    </q-dialog>
+
+    <!-- Sub-Dialog 4: Histórico de Presença / Movimentação (Celulares & Monitores) -->
+    <q-dialog v-model="showHistoryDialog">
+      <q-card style="width: 620px; max-width: 96vw; border-radius: 12px; overflow: hidden">
+        <q-bar class="bg-teal-10 text-white">
+          <q-icon name="history" class="q-mr-xs" />
+          <div class="text-weight-bold">
+            Histórico — {{ historyRow?.name }}
+          </div>
+          <q-space />
+          <q-btn dense flat icon="close" v-close-popup />
+        </q-bar>
+
+        <q-card-section class="q-pa-md q-gutter-y-sm">
+          <!-- Mobile checkout / return quick actions -->
+          <div
+            v-if="historyRow?.category === 'celular_mobile' && historyRow?.asset_id"
+            class="q-pa-sm"
+            style="border-radius: 8px; background: rgba(40, 63, 59, 0.16); border: 1px solid rgba(153, 221, 200, 0.25)"
+          >
+            <div class="text-caption text-weight-bold q-mb-xs">
+              Registrar Saída Autorizada / Devolução (opcional — a detecção Wi-Fi continua automática)
+            </div>
+            <div class="row q-col-gutter-xs">
+              <div class="col-12 col-sm-5">
+                <q-input v-model="movementPerson" dense outlined label="Com quem está?" placeholder="Ex: Dr. Carlos" />
+              </div>
+              <div class="col-12 col-sm-7">
+                <q-input v-model="movementNote" dense outlined label="Motivo / Observação" placeholder="Ex: Plantão externo / Visita" />
+              </div>
+            </div>
+            <div class="row q-gutter-xs q-mt-xs justify-end">
+              <q-btn
+                dense
+                unelevated
+                no-caps
+                color="deep-orange-7"
+                icon="logout"
+                label="Registrar Saída da Unidade"
+                :loading="savingMovement"
+                @click="submitMobileMovement('checkout')"
+              />
+              <q-btn
+                dense
+                unelevated
+                no-caps
+                color="positive"
+                icon="login"
+                label="Registrar Retorno à Unidade"
+                :loading="savingMovement"
+                @click="submitMobileMovement('return')"
+              />
+            </div>
+          </div>
+
+          <q-list bordered separator dense style="max-height: 320px; overflow-y: auto; border-radius: 8px">
+            <q-item v-for="(ev, idx) in historyEntries" :key="idx">
+              <q-item-section avatar>
+                <q-icon
+                  :name="ev.state === 'na_unidade' ? 'check_circle' : ev.state === 'fora_unidade' ? 'outbound' : 'swap_horiz'"
+                  :color="ev.state === 'na_unidade' ? 'positive' : ev.state === 'fora_unidade' ? 'deep-orange-6' : 'amber-6'"
+                />
+              </q-item-section>
+              <q-item-section>
+                <q-item-label class="text-weight-medium">{{ ev.event }}</q-item-label>
+                <q-item-label caption>{{ ev.label || ev.at }}</q-item-label>
+              </q-item-section>
+            </q-item>
+            <q-item v-if="!historyEntries.length">
+              <q-item-section class="text-grey-6 text-caption text-center q-py-md">
+                Nenhuma movimentação registrada ainda.
+              </q-item-section>
+            </q-item>
+          </q-list>
+        </q-card-section>
+      </q-card>
+    </q-dialog>
   </q-card>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from "vue";
-import { useQuasar } from "quasar";
+import { copyToClipboard, useQuasar } from "quasar";
+import QRCode from "qrcode";
 import {
   fetchInventoryAssets,
   saveInventoryAsset,
   deleteInventoryAsset,
   importInventoryAssets,
+  scanFleetMonitors,
+  scanAgentMonitors,
+  autoFillInventorySectors,
+  createMobileEnrollToken,
+  scanFleetMobilePresence,
+  recordMobileMovement,
   getEntityBadgeColor,
   type InventoryAssetRow,
   type InventoryCategory,
@@ -830,6 +1299,10 @@ const $q = useQuasar();
 const loading = ref(false);
 const savingForm = ref(false);
 const importing = ref(false);
+const scanningFleetMonitors = ref(false);
+const scanningAgentId = ref<string | null>(null);
+const scanningMobilePresence = ref(false);
+const autoFillingSectors = ref(false);
 
 const items = ref<InventoryAssetRow[]>([]);
 const sites = ref<InventorySiteOption[]>([]);
@@ -837,6 +1310,10 @@ const summary = ref<InventorySummaryCounts>({
   total: 0,
   with_agent: 0,
   agentless_total: 0,
+  monitores: 0,
+  celulares_mobile: 0,
+  celulares_na_unidade: 0,
+  celulares_fora_unidade: 0,
   ativos_rede: 0,
   passivos_rede: 0,
   estacoes_sem_agente: 0,
@@ -877,6 +1354,9 @@ const form = ref<{
   responsible: string;
   status: string;
   notes: string;
+  imei: string;
+  phone_number: string;
+  unit_wifi_ssids: string;
 }>({
   asset_id: null,
   agent_id: null,
@@ -894,6 +1374,66 @@ const form = ref<{
   responsible: "",
   status: "ativo",
   notes: "",
+  imei: "",
+  phone_number: "",
+  unit_wifi_ssids: "",
+});
+
+const showMobileEnrollDialog = ref(false);
+const generatingMobileQr = ref(false);
+const mobileQrDataUrl = ref("");
+const mobileQrResult = ref<{
+  enroll_url: string;
+  apk_ready: boolean;
+  apk_url: string;
+  site_label: string;
+} | null>(null);
+const mobileForm = ref<{
+  site_id: number | null;
+  asset_id: number | null;
+  patrimonio: string;
+  device_label: string;
+  sector_location: string;
+  responsible: string;
+  phone_number: string;
+  imei: string;
+  unit_wifi_ssids: string;
+  timeout_minutes: number;
+}>({
+  site_id: null,
+  asset_id: null,
+  patrimonio: "",
+  device_label: "",
+  sector_location: "",
+  responsible: "",
+  phone_number: "",
+  imei: "",
+  unit_wifi_ssids: "",
+  timeout_minutes: 15,
+});
+
+const showHistoryDialog = ref(false);
+const historyRow = ref<InventoryAssetRow | null>(null);
+const movementPerson = ref("");
+const movementNote = ref("");
+const savingMovement = ref(false);
+
+const historyEntries = computed(() => {
+  const row = historyRow.value;
+  if (!row) return [];
+  if (row.category === "celular_mobile" && row.mobile_presence?.presence_history) {
+    return row.mobile_presence.presence_history;
+  }
+  const mh = row.extra_data?.movement_history;
+  if (Array.isArray(mh)) {
+    return mh.map((m: Record<string, unknown>) => ({
+      at: String(m.at || ""),
+      label: String(m.label || ""),
+      state: "move",
+      event: String(m.event || ""),
+    }));
+  }
+  return [];
 });
 
 const showImportDialog = ref(false);
@@ -909,6 +1449,8 @@ const parsedImportRows = ref<(InventoryImportRowInput & { __idx: number })[]>([]
 const categoryFilterOptions = [
   { label: "Todas as Classificações", value: "all" },
   { label: "Ativo Monitorado (Com Agente)", value: "ativo_monitorado" },
+  { label: "Monitor / Tela", value: "monitor" },
+  { label: "Celular / Tablet Corporativo", value: "celular_mobile" },
   { label: "Ativo de Rede (Switch/Roteador/AP/Firewall)", value: "ativo_rede" },
   { label: "Passivo de Rede (Rack/Patch Panel/Cabo/Tomada)", value: "passivo_rede" },
   { label: "Computador / Servidor (Sem Agente)", value: "estacao_sem_agente" },
@@ -934,16 +1476,19 @@ const statusSelectOptions = [
   { label: "Ativo / Em Operação", value: "ativo" },
   { label: "Em Manutenção", value: "manutencao" },
   { label: "Reserva / Estoque", value: "reserva" },
+  { label: "Desconectado", value: "desconectado" },
   { label: "Inativo / Baixado", value: "inativo" },
 ];
 
 const quickPresets = [
+  { label: "Monitor Externo", category: "monitor" as InventoryCategory, subtype: "Monitor Externo" },
+  { label: "Celular Corporativo", category: "celular_mobile" as InventoryCategory, subtype: "Smartphone Corporativo" },
+  { label: "Tablet Corporativo", category: "celular_mobile" as InventoryCategory, subtype: "Tablet Corporativo" },
   { label: "Switch", category: "ativo_rede" as InventoryCategory, subtype: "Switch Gerenciável" },
   { label: "Roteador / Firewall", category: "ativo_rede" as InventoryCategory, subtype: "Roteador / Firewall" },
   { label: "Access Point Wi-Fi", category: "ativo_rede" as InventoryCategory, subtype: "Access Point (Wi-Fi)" },
   { label: "Rack de Rede", category: "passivo_rede" as InventoryCategory, subtype: "Rack de Rede" },
   { label: "Patch Panel", category: "passivo_rede" as InventoryCategory, subtype: "Patch Panel" },
-  { label: "Cabeamento / Fibra / Ponto", category: "passivo_rede" as InventoryCategory, subtype: "Ponto de Rede / Cabeamento" },
   { label: "Nobreak", category: "passivo_rede" as InventoryCategory, subtype: "Nobreak / Estabilizador" },
   { label: "Impressora", category: "impressora_periferico" as InventoryCategory, subtype: "Impressora / Multifuncional" },
   { label: "Câmera IP / NVR", category: "impressora_periferico" as InventoryCategory, subtype: "Câmera IP / CFTV" },
@@ -951,6 +1496,21 @@ const quickPresets = [
 ];
 
 const subtypePresetOptions = computed(() => {
+  if (form.value.category === "monitor") {
+    return [
+      "Monitor Externo",
+      "Monitor Diagnóstico / Médico (DICOM)",
+      "Tela Integrada (Notebook)",
+      "TV / Painel de Senha",
+    ];
+  }
+  if (form.value.category === "celular_mobile") {
+    return [
+      "Smartphone Corporativo",
+      "Tablet Corporativo",
+      "Coletor / Scanner Mobile",
+    ];
+  }
   if (form.value.category === "passivo_rede") {
     return [
       "Rack de Rede",
@@ -1102,10 +1662,15 @@ const scopedSummary = computed<InventorySummaryCounts>(() => {
   const list = unitScopedItems.value;
   const withAgent = list.filter((r) => r.has_agent).length;
   const withPat = list.filter((r) => Boolean((r.patrimonio || "").trim())).length;
+  const mobiles = list.filter((r) => r.category === "celular_mobile");
   return {
     total: list.length,
     with_agent: withAgent,
     agentless_total: list.length - withAgent,
+    monitores: list.filter((r) => r.category === "monitor").length,
+    celulares_mobile: mobiles.length,
+    celulares_na_unidade: mobiles.filter((r) => r.mobile_presence?.presence_state === "na_unidade").length,
+    celulares_fora_unidade: mobiles.filter((r) => r.mobile_presence?.presence_state === "fora_unidade").length,
     ativos_rede: list.filter((r) => r.category === "ativo_rede").length,
     passivos_rede: list.filter((r) => r.category === "passivo_rede").length,
     estacoes_sem_agente: list.filter((r) => r.category === "estacao_sem_agente").length,
@@ -1216,6 +1781,10 @@ function categoryBadgeColor(cat: string): string {
   switch (cat) {
     case "ativo_monitorado":
       return "light-blue-8";
+    case "monitor":
+      return "indigo-7";
+    case "celular_mobile":
+      return "pink-7";
     case "ativo_rede":
       return "teal-7";
     case "passivo_rede":
@@ -1233,6 +1802,10 @@ function shortCategoryLabel(cat: string): string {
   switch (cat) {
     case "ativo_monitorado":
       return "Agente Tactical";
+    case "monitor":
+      return "Monitor / Tela";
+    case "celular_mobile":
+      return "Celular / Mobile";
     case "ativo_rede":
       return "Ativo de Rede";
     case "passivo_rede":
@@ -1247,6 +1820,9 @@ function shortCategoryLabel(cat: string): string {
 }
 
 function sourceLabel(src: string): string {
+  if (src === "monitor_auto_sync") return "Auto EDID";
+  if (src === "mobile_android_apk") return "APK Android 24h";
+  if (src === "mobile_pwa" || src === "mobile_agent") return "Agente Mobile";
   if (src === "advanced_ip_scanner") return "Advanced IP Scanner";
   if (src === "csv_import") return "Importação CSV";
   if (src === "lan_discovery") return "Descoberta LAN";
@@ -1305,11 +1881,16 @@ function openCreateManual() {
     responsible: "",
     status: "ativo",
     notes: "",
+    imei: "",
+    phone_number: "",
+    unit_wifi_ssids: "",
   };
   showFormDialog.value = true;
 }
 
 function openEditRow(row: InventoryAssetRow) {
+  const ex = (row.extra_data || {}) as Record<string, unknown>;
+  const ssids = Array.isArray(ex.unit_wifi_ssids) ? (ex.unit_wifi_ssids as string[]).join(", ") : "";
   form.value = {
     asset_id: row.asset_id,
     agent_id: row.agent_id,
@@ -1327,6 +1908,9 @@ function openEditRow(row: InventoryAssetRow) {
     responsible: row.responsible || "",
     status: row.status || "ativo",
     notes: row.notes || "",
+    imei: String(ex.imei || row.mobile_presence?.imei || ""),
+    phone_number: String(ex.phone_number || row.mobile_presence?.phone_number || ""),
+    unit_wifi_ssids: ssids,
   };
   showFormDialog.value = true;
 }
@@ -1337,6 +1921,186 @@ function extractErrMsg(e: unknown, fallback: string): string {
     if (resp?.data?.error) return String(resp.data.error);
   }
   return fallback;
+}
+
+function resolveSelectedScopeIds(): { site_id?: number; client_id?: number } {
+  if (filterSite.value !== "Todos") {
+    const found = sites.value.find(
+      (s) => s.name === filterSite.value && (filterClient.value === "Todos" || s.client_name === filterClient.value),
+    );
+    if (found) return { site_id: found.id };
+  }
+  if (filterClient.value !== "Todos") {
+    const found = sites.value.find((s) => s.client_name === filterClient.value);
+    if (found) return { client_id: found.client_id };
+  }
+  return {};
+}
+
+async function runFleetMonitorScan() {
+  scanningFleetMonitors.value = true;
+  try {
+    const scope = resolveSelectedScopeIds();
+    const res = await scanFleetMonitors(scope);
+    notifySuccess(
+      `Monitores escaneados (${res.scanned_ok}/${res.total_agents_eligible} PCs online): ` +
+        `${res.total_displays_found} tela(s) detectada(s) — ${res.monitors_created} nova(s), ` +
+        `${res.monitors_updated} atualizada(s)` +
+        (res.monitors_moved ? `, ${res.monitors_moved} movida(s)` : "") +
+        (res.monitors_disconnected ? `, ${res.monitors_disconnected} desconectada(s)` : "") +
+        ".",
+    );
+    await loadInventory();
+  } catch (e: unknown) {
+    notifyError(extractErrMsg(e, "Erro ao escanear monitores da unidade."));
+  } finally {
+    scanningFleetMonitors.value = false;
+  }
+}
+
+async function runSingleAgentMonitorScan(row: InventoryAssetRow) {
+  if (!row.agent_id) return;
+  scanningAgentId.value = row.agent_id;
+  try {
+    const res = await scanAgentMonitors(row.agent_id);
+    notifySuccess(`${res.displays_found} tela(s) detectada(s) em ${res.hostname} e sincronizada(s) no inventário!`);
+    await loadInventory();
+  } catch (e: unknown) {
+    notifyError(extractErrMsg(e, `Falha ao escanear monitores de ${row.name}.`));
+  } finally {
+    scanningAgentId.value = null;
+  }
+}
+
+async function runAutoFillSectors() {
+  autoFillingSectors.value = true;
+  try {
+    const scope = resolveSelectedScopeIds();
+    const res = await autoFillInventorySectors(scope);
+    notifySuccess(
+      `Auto-Setor concluído: ${res.updated_pcs} PC(s) e ${res.updated_monitors} monitor(es) preenchidos automaticamente pelo AD/Nome!`,
+    );
+    await loadInventory();
+  } catch (e: unknown) {
+    notifyError(extractErrMsg(e, "Erro ao preencher setores automaticamente."));
+  } finally {
+    autoFillingSectors.value = false;
+  }
+}
+
+function openMobileEnrollDialog(existingRow?: InventoryAssetRow) {
+  const ex = (existingRow?.extra_data || {}) as Record<string, unknown>;
+  const ssids = Array.isArray(ex.unit_wifi_ssids) ? (ex.unit_wifi_ssids as string[]).join(", ") : "";
+  mobileForm.value = {
+    site_id: existingRow?.site_id || defaultSiteId(),
+    asset_id: existingRow?.asset_id || null,
+    patrimonio: existingRow?.patrimonio || "",
+    device_label: existingRow?.name || "",
+    sector_location: existingRow?.sector_location || "",
+    responsible: existingRow?.responsible || "",
+    phone_number: String(ex.phone_number || existingRow?.mobile_presence?.phone_number || ""),
+    imei: String(ex.imei || existingRow?.mobile_presence?.imei || ""),
+    unit_wifi_ssids: ssids,
+    timeout_minutes: Number(ex.timeout_minutes || 15),
+  };
+  mobileQrDataUrl.value = "";
+  mobileQrResult.value = null;
+  showMobileEnrollDialog.value = true;
+}
+
+async function generateMobileQr() {
+  if (!mobileForm.value.site_id) {
+    notifyError("Selecione a Empresa / Unidade do celular.");
+    return;
+  }
+  generatingMobileQr.value = true;
+  try {
+    const res = await createMobileEnrollToken({
+      site_id: mobileForm.value.site_id,
+      asset_id: mobileForm.value.asset_id,
+      patrimonio: mobileForm.value.patrimonio.trim(),
+      device_label: mobileForm.value.device_label.trim(),
+      sector_location: mobileForm.value.sector_location.trim(),
+      responsible: mobileForm.value.responsible.trim(),
+      phone_number: mobileForm.value.phone_number.trim(),
+      imei: mobileForm.value.imei.trim(),
+      unit_wifi_ssids: mobileForm.value.unit_wifi_ssids.trim(),
+      timeout_minutes: mobileForm.value.timeout_minutes || 15,
+    });
+    mobileQrResult.value = {
+      enroll_url: res.enroll_url,
+      apk_ready: res.apk_ready,
+      apk_url: res.apk_url,
+      site_label: res.site_label,
+    };
+    mobileQrDataUrl.value = await QRCode.toDataURL(res.enroll_url, {
+      width: 240,
+      margin: 1,
+      color: { dark: "#14221F", light: "#FFFFFF" },
+    });
+    notifySuccess("QR Code gerado! Aponte a câmera do celular conectado no Wi-Fi da unidade.");
+  } catch (e: unknown) {
+    notifyError(extractErrMsg(e, "Erro ao gerar QR Code de vínculo mobile."));
+  } finally {
+    generatingMobileQr.value = false;
+  }
+}
+
+function copyMobileEnrollUrl() {
+  if (!mobileQrResult.value?.enroll_url) return;
+  copyToClipboard(mobileQrResult.value.enroll_url).then(() => {
+    notifySuccess("Link de vínculo copiado!");
+  });
+}
+
+async function runMobilePresenceScan() {
+  scanningMobilePresence.value = true;
+  try {
+    const scope = resolveSelectedScopeIds();
+    const res = await scanFleetMobilePresence(scope.site_id ?? null);
+    if (res.checked === 0) {
+      notifySuccess("Nenhum celular cadastrado ainda nesta seleção. Clique em 'Vincular Celular (QR)' para adicionar.");
+    } else {
+      notifySuccess(
+        `Presença Wi-Fi atualizada: ${res.in_unit} celular(es) NA UNIDADE e ${res.outside_unit} FORA / sem sinal.`,
+      );
+    }
+    await loadInventory();
+  } catch (e: unknown) {
+    notifyError(extractErrMsg(e, "Falha ao verificar presença Wi-Fi dos celulares."));
+  } finally {
+    scanningMobilePresence.value = false;
+  }
+}
+
+function openHistoryDialog(row: InventoryAssetRow) {
+  historyRow.value = row;
+  movementPerson.value = row.responsible || "";
+  movementNote.value = "";
+  showHistoryDialog.value = true;
+}
+
+async function submitMobileMovement(action: "checkout" | "return") {
+  if (!historyRow.value?.asset_id) return;
+  savingMovement.value = true;
+  try {
+    await recordMobileMovement(historyRow.value.asset_id, {
+      action,
+      responsible: movementPerson.value.trim(),
+      note: movementNote.value.trim(),
+    });
+    notifySuccess(
+      action === "checkout" ? "Saída da unidade registrada!" : "Retorno à unidade registrado!",
+    );
+    await loadInventory();
+    const refreshed = items.value.find((i) => i.asset_id === historyRow.value?.asset_id);
+    if (refreshed) historyRow.value = refreshed;
+    movementNote.value = "";
+  } catch (e: unknown) {
+    notifyError(extractErrMsg(e, "Erro ao registrar movimentação do celular."));
+  } finally {
+    savingMovement.value = false;
+  }
 }
 
 async function submitForm() {
@@ -1370,6 +2134,9 @@ async function submitForm() {
       responsible: form.value.responsible,
       status: form.value.status,
       notes: form.value.notes,
+      imei: form.value.category === "celular_mobile" ? form.value.imei : undefined,
+      phone_number: form.value.category === "celular_mobile" ? form.value.phone_number : undefined,
+      unit_wifi_ssids: form.value.category === "celular_mobile" ? form.value.unit_wifi_ssids : undefined,
     });
     notifySuccess("Registro salvo no inventário com sucesso!");
     showFormDialog.value = false;
@@ -1629,12 +2396,29 @@ function exportCsv() {
     "Marca / Fabricante",
     "Modelo",
     "N Serie",
-    "Monitoramento Tactical",
+    "Monitoramento / Presenca",
+    "Telas Conectadas / Detalhes",
     "Status",
     "Origem",
   ];
   const lines = [headers.map(esc).join(";")];
   for (const r of rows) {
+    const monSummary =
+      r.has_agent && r.monitors && r.monitors.length > 0
+        ? `${r.monitors.length} tela(s): ${r.monitors.map((m) => m.short_label).join(" | ")}`
+        : r.category === "monitor" && r.matched_agent_hostname
+          ? `Conectado em ${r.matched_agent_hostname}`
+          : r.category === "celular_mobile" && r.mobile_presence
+            ? `${r.mobile_presence.presence_label}${r.mobile_presence.battery_percent !== null ? ` (Bat: ${r.mobile_presence.battery_percent}%)` : ""}${r.mobile_presence.imei ? ` IMEI: ${r.mobile_presence.imei}` : ""}`
+            : "-";
+    const monStatus =
+      r.category === "celular_mobile" && r.mobile_presence
+        ? r.mobile_presence.presence_label
+        : r.has_agent
+          ? "Com Agente Tactical"
+          : r.matched_agent_id
+            ? `Vinculado (${r.matched_agent_hostname})`
+            : "Sem Agente";
     lines.push(
       [
         r.patrimonio || "-",
@@ -1651,7 +2435,8 @@ function exportCsv() {
         r.manufacturer || "-",
         r.model_name || "-",
         r.serial_number && r.serial_number !== r.mac_address ? r.serial_number : "-",
-        r.has_agent ? "Com Agente Tactical" : r.matched_agent_id ? `Sem Agente (Agente: ${r.matched_agent_hostname})` : "Sem Agente",
+        monStatus,
+        monSummary,
         r.status || "ativo",
         sourceLabel(r.source),
       ]
@@ -1688,14 +2473,12 @@ function printReport() {
       .replace(/"/g, "&quot;");
 
   const exportedWithAgent = rows.filter((r) => r.has_agent).length;
-  const exportedAgentless = rows.length - exportedWithAgent;
+  const exportedMonitors = rows.filter((r) => r.category === "monitor").length;
+  const exportedMobiles = rows.filter((r) => r.category === "celular_mobile").length;
   const exportedMed = rows.filter((r) => r.category === "equipamento_medico").length;
   const exportedNetAct = rows.filter((r) => r.category === "ativo_rede").length;
   const exportedNetPas = rows.filter((r) => r.category === "passivo_rede").length;
   const exportedPrint = rows.filter((r) => r.category === "impressora_periferico").length;
-  const exportedPc = rows.filter(
-    (r) => r.category === "estacao_sem_agente" || r.category === "ativo_monitorado",
-  ).length;
   const exportedWithPat = rows.filter((r) => Boolean((r.patrimonio || "").trim())).length;
 
   const catFilterLabel =
@@ -1704,19 +2487,27 @@ function printReport() {
     modeFilterOptions.find((o) => o.value === filterMode.value)?.label || "Todos os Itens";
 
   const rowsHtml = rows
-    .map(
-      (r) => `<tr>
+    .map((r) => {
+      const extraNote =
+        r.has_agent && r.monitors && r.monitors.length > 0
+          ? `${r.monitors.length} tela(s): ${r.monitors.map((m) => m.short_label).join(", ")}`
+          : r.category === "celular_mobile" && r.mobile_presence
+            ? `${r.mobile_presence.presence_label}${r.mobile_presence.battery_percent !== null ? ` • Bat ${r.mobile_presence.battery_percent}%` : ""}`
+            : r.category === "monitor" && r.matched_agent_hostname
+              ? `PC: ${r.matched_agent_hostname} • ${r.operating_system || ""}`
+              : extractRowFunction(r) || "-";
+      return `<tr>
         <td style="white-space:nowrap">${escHtml(r.patrimonio || "-")}</td>
         <td><b>${escHtml(r.name)}</b><br><small style="color:#555">${escHtml(r.asset_subtype || "-")}</small></td>
         <td style="white-space:nowrap">${escHtml(shortCategoryLabel(r.category))}</td>
         <td><b>${escHtml(r.client_name)}</b><br><small>${escHtml(r.site_name)}</small></td>
         <td>${escHtml(r.sector_location || "-")}</td>
         <td style="white-space:nowrap">${escHtml(r.ip_address || "-")}<br><small style="color:#555">${escHtml(r.mac_address || "")}</small></td>
-        <td>${escHtml(formatHardwareLabel(r.manufacturer, r.model_name))}</td>
-        <td>${escHtml(extractRowFunction(r) || "-")}</td>
+        <td>${escHtml(formatHardwareLabel(r.manufacturer, r.model_name))}${r.serial_number && r.serial_number !== r.mac_address ? `<br><small style="color:#555">S/N: ${escHtml(r.serial_number)}</small>` : ""}</td>
+        <td>${escHtml(extraNote)}</td>
         <td style="white-space:nowrap">${escHtml(r.has_agent ? "Com Agente" : sourceLabel(r.source))}</td>
-      </tr>`,
-    )
+      </tr>`;
+    })
     .join("");
 
   w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Inventário ${escHtml(activeScopeBadge.value)} - Tactical RMM</title>
@@ -1755,12 +2546,12 @@ function printReport() {
     <div class="kpis">
       <div class="kpi"><div class="kpi-lbl">Total Listado</div><div class="kpi-val">${rows.length}</div></div>
       <div class="kpi"><div class="kpi-lbl">Com Agente</div><div class="kpi-val">${exportedWithAgent}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Sem Agente</div><div class="kpi-val">${exportedAgentless}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Monitores</div><div class="kpi-val">${exportedMonitors}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Celulares</div><div class="kpi-val">${exportedMobiles}</div></div>
       <div class="kpi"><div class="kpi-lbl">Equip. Médicos</div><div class="kpi-val">${exportedMed}</div></div>
       <div class="kpi"><div class="kpi-lbl">Ativos de Rede</div><div class="kpi-val">${exportedNetAct}</div></div>
       <div class="kpi"><div class="kpi-lbl">Passivos Rede</div><div class="kpi-val">${exportedNetPas}</div></div>
       <div class="kpi"><div class="kpi-lbl">Impr. / CFTV</div><div class="kpi-val">${exportedPrint}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Estações / Srv</div><div class="kpi-val">${exportedPc}</div></div>
     </div>
     <div class="meta" style="margin-bottom: 8px;">
       <strong>Patrimônio preenchido:</strong> ${exportedWithPat} de ${rows.length} (${rows.length - exportedWithPat} pendente(s) de tombamento)

@@ -1437,6 +1437,8 @@ class FileTransferSession(models.Model):
 class InventoryAsset(models.Model):
     CATEGORY_CHOICES = (
         ("ativo_monitorado", "Ativo Monitorado (Com Agente)"),
+        ("monitor", "Monitor / Tela"),
+        ("celular_mobile", "Celular / Tablet Corporativo"),
         ("ativo_rede", "Ativo de Rede (Switch / Roteador / AP / Firewall)"),
         ("passivo_rede", "Passivo de Rede (Patch Panel / Rack / Cabo / Tomada)"),
         ("estacao_sem_agente", "Computador / Servidor (Sem Agente)"),

@@ -1295,11 +1295,62 @@ export async function pushInstallADComputers(payload: {
 
 export type InventoryCategory =
   | "ativo_monitorado"
+  | "monitor"
+  | "celular_mobile"
   | "ativo_rede"
   | "passivo_rede"
   | "estacao_sem_agente"
   | "equipamento_medico"
   | "impressora_periferico";
+
+export interface MonitorDisplayInfo {
+  asset_id?: number | null;
+  patrimonio?: string;
+  index?: number;
+  manufacturer: string;
+  model: string;
+  serial_number?: string;
+  inches?: number;
+  size_label?: string;
+  connection?: string;
+  resolution?: string;
+  year?: number;
+  is_internal?: boolean;
+  screen_kind?: string;
+  short_label: string;
+}
+
+export interface MobilePresenceEvent {
+  at: string;
+  label: string;
+  state: string;
+  event: string;
+}
+
+export interface MobilePresenceInfo {
+  mobile_enrolled: boolean;
+  presence_state: "na_unidade" | "fora_unidade" | "aguardando_vinculo";
+  presence_label: string;
+  presence_reason: string;
+  minutes_since_seen: number | null;
+  timeout_minutes: number;
+  battery_percent: number | null;
+  is_charging: boolean;
+  storage_free_gb: number | null;
+  storage_total_gb: number | null;
+  wifi_ssid: string;
+  network_type: string;
+  gps_lat: number | null;
+  gps_lng: number | null;
+  distance_meters: number | null;
+  imei: string;
+  phone_number: string;
+  agent_kind: string;
+  last_seen_at: string;
+  last_in_unit_at: string;
+  last_left_unit_at: string;
+  presence_history: MobilePresenceEvent[];
+}
 
 export interface InventorySiteOption {
   id: number;
@@ -1341,6 +1392,11 @@ export interface InventoryAssetRow {
   status: string;
   source: string;
   notes: string;
+  monitors?: MonitorDisplayInfo[];
+  monitor_count?: number;
+  monitors_scanned_at?: string;
+  extra_data?: Record<string, unknown>;
+  mobile_presence?: MobilePresenceInfo | null;
   matched_agent_id: string | null;
   matched_agent_hostname: string;
   matched_agent_status: string;
@@ -1352,6 +1408,10 @@ export interface InventorySummaryCounts {
   total: number;
   with_agent: number;
   agentless_total: number;
+  monitores: number;
+  celulares_mobile: number;
+  celulares_na_unidade: number;
+  celulares_fora_unidade: number;
   ativos_rede: number;
   passivos_rede: number;
   estacoes_sem_agente: number;
@@ -1419,8 +1479,119 @@ export async function saveInventoryAsset(payload: {
   responsible?: string;
   status?: string;
   notes?: string;
+  imei?: string;
+  phone_number?: string;
+  unit_wifi_ssids?: string | string[];
+  timeout_minutes?: number;
 }): Promise<{ status: string; item: InventoryAssetRow }> {
   const { data } = await axios.post("/agents/inventory-assets/", payload, adRequestConfig);
+  return data;
+}
+
+export async function scanFleetMonitors(payload: {
+  site_id?: number | null;
+  client_id?: number | null;
+  agent_ids?: string[];
+} = {}): Promise<{
+  status: string;
+  total_agents_eligible: number;
+  scanned_ok: number;
+  scanned_failed: number;
+  total_displays_found: number;
+  monitors_created: number;
+  monitors_updated: number;
+  monitors_moved: number;
+  monitors_disconnected: number;
+}> {
+  const { data } = await axios.post("/agents/inventory-assets/scan-monitors/", payload, {
+    timeout: 180000,
+  });
+  return data;
+}
+
+export async function scanAgentMonitors(agentId: string): Promise<{
+  status: string;
+  agent_id: string;
+  hostname: string;
+  displays_found: number;
+  created: number;
+  updated: number;
+  moved: number;
+  disconnected: number;
+  displays: MonitorDisplayInfo[];
+}> {
+  const { data } = await axios.post(`/agents/${agentId}/scan-monitors/`, {}, { timeout: 60000 });
+  return data;
+}
+
+export async function autoFillInventorySectors(payload: {
+  site_id?: number | null;
+  client_id?: number | null;
+} = {}): Promise<{
+  status: string;
+  updated_pcs: number;
+  updated_monitors: number;
+  skipped: number;
+}> {
+  const { data } = await axios.post("/agents/inventory-assets/auto-fill-sectors/", payload, adRequestConfig);
+  return data;
+}
+
+export async function fetchMobileInstallerStatus(): Promise<{
+  apk_ready: boolean;
+  apk_size_bytes: number;
+  apk_url: string;
+  api_url: string;
+  web_url: string;
+}> {
+  const { data } = await axios.get("/agents/mobile-installer/", adRequestConfig);
+  return data;
+}
+
+export async function createMobileEnrollToken(payload: {
+  site_id: number;
+  asset_id?: number | null;
+  patrimonio?: string;
+  device_label?: string;
+  sector_location?: string;
+  responsible?: string;
+  phone_number?: string;
+  imei?: string;
+  unit_wifi_ssids?: string;
+  timeout_minutes?: number;
+}): Promise<{
+  status: string;
+  enroll_token: string;
+  enroll_url: string;
+  api_url: string;
+  apk_ready: boolean;
+  apk_url: string;
+  site_label: string;
+  expires_days: number;
+}> {
+  const { data } = await axios.post("/agents/mobile-installer/", payload, adRequestConfig);
+  return data;
+}
+
+export async function scanFleetMobilePresence(siteId?: number | null): Promise<{
+  status: string;
+  checked: number;
+  in_unit: number;
+  outside_unit: number;
+}> {
+  const { data } = await axios.post(
+    "/agents/inventory-assets/scan-mobile-presence/",
+    siteId ? { site_id: siteId } : {},
+    { timeout: 60000 },
+  );
+  return data;
+}
+
+export async function recordMobileMovement(
+  assetId: number,
+  payload: { action: "checkout" | "return"; responsible?: string; note?: string },
+): Promise<{ status: string; presence: MobilePresenceInfo }> {
+  const { data } = await axios.post(`/agents/inventory-assets/${assetId}/mobile-movement/`, payload, adRequestConfig);
   return data;
 }
 

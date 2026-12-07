@@ -73,6 +73,11 @@ const routes = [
     },
   },
   {
+    path: "/mobile-agent",
+    name: "MobileAgent",
+    component: () => import("@/views/MobileAgentView.vue"),
+  },
+  {
     path: "/login",
     name: "Login",
     component: () => import("@/views/LoginView.vue"),

@@ -4,7 +4,7 @@ from autotasks.views import GetAddAutoTasks
 from checks.views import GetAddChecks
 from logs.views import PendingActions
 
-from . import views, views_enhanced, views_support_overlay, views_xp_agent
+from . import views, views_enhanced, views_inventory_ext, views_support_overlay, views_xp_agent
 
 urlpatterns = [
     # enhanced REA / RMM Pro views
@@ -49,6 +49,26 @@ urlpatterns = [
         name="fleet_inventory_assets_import",
     ),
     path(
+        "inventory-assets/scan-monitors/",
+        views_inventory_ext.FleetScanMonitorsView.as_view(),
+        name="fleet_inventory_scan_monitors",
+    ),
+    path(
+        "inventory-assets/auto-fill-sectors/",
+        views_inventory_ext.FleetAutoFillSectorsView.as_view(),
+        name="fleet_inventory_auto_fill_sectors",
+    ),
+    path(
+        "inventory-assets/scan-mobile-presence/",
+        views_inventory_ext.FleetScanMobilePresenceView.as_view(),
+        name="fleet_inventory_scan_mobile_presence",
+    ),
+    path(
+        "inventory-assets/<int:pk>/mobile-movement/",
+        views_inventory_ext.MobileMovementActionView.as_view(),
+        name="fleet_inventory_mobile_movement",
+    ),
+    path(
         "inventory-assets/<int:pk>/",
         views_enhanced.FleetInventoryAssetDetailView.as_view(),
         name="fleet_inventory_asset_detail",
@@ -57,6 +77,26 @@ urlpatterns = [
         "<agent:agent_id>/inventory-tag/",
         views_enhanced.AgentInventoryTagView.as_view(),
         name="agent_inventory_tag",
+    ),
+    path(
+        "<agent:agent_id>/scan-monitors/",
+        views_inventory_ext.AgentScanMonitorsView.as_view(),
+        name="agent_scan_monitors",
+    ),
+    path(
+        "mobile-installer/",
+        views_inventory_ext.MobileInstallerView.as_view(),
+        name="mobile_agent_installer",
+    ),
+    path(
+        "mobile-agent/register/",
+        views_inventory_ext.MobileAgentRegisterView.as_view(),
+        name="mobile_agent_register",
+    ),
+    path(
+        "mobile-agent/checkin/",
+        views_inventory_ext.MobileAgentCheckinView.as_view(),
+        name="mobile_agent_checkin",
     ),
     path(
         "<agent:agent_id>/telemetry/",

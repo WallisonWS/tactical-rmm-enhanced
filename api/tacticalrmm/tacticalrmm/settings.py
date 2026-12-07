@@ -168,7 +168,9 @@ try:
 except NameError:
     _cors_allow_headers = default_headers
 
-CORS_ALLOW_HEADERS = tuple(dict.fromkeys([*_cors_allow_headers, "content-range"]))
+CORS_ALLOW_HEADERS = tuple(
+    dict.fromkeys([*_cors_allow_headers, "content-range", "x-mobile-token", "x-mobile-asset-id"])
+)
 
 try:
     _cors_expose_headers = CORS_EXPOSE_HEADERS  # noqa: F405

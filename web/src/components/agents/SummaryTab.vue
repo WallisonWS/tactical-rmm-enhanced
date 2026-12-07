@@ -364,6 +364,82 @@
               </div>
             </div>
 
+            <!-- Connected Monitors / Displays (Auto EDID) -->
+            <div v-if="summary.plat === 'windows' && !isAgentlessAsset" class="trmm-spec-row">
+              <div class="trmm-spec-icon trmm-spec-icon--sky">
+                <q-icon name="monitor" size="15px" />
+              </div>
+              <div class="trmm-spec-body">
+                <div class="row items-center justify-between no-wrap q-mb-xs">
+                  <div class="row items-center" style="gap: 6px">
+                    <span class="trmm-spec-label">Monitores / Telas Conectadas</span>
+                    <q-badge
+                      v-if="connectedMonitors.length > 0"
+                      color="indigo-7"
+                      class="text-weight-bold"
+                      style="border-radius: 5px; font-size: 10.5px"
+                    >
+                      {{ connectedMonitors.length }} {{ connectedMonitors.length === 1 ? "Tela" : "Telas" }}
+                    </q-badge>
+                  </div>
+                  <q-btn
+                    dense
+                    flat
+                    size="xs"
+                    color="light-blue-4"
+                    icon="screen_search_desktop"
+                    label="Escanear Telas"
+                    no-caps
+                    :loading="scanningMonitors"
+                    class="q-px-xs"
+                    @click="runScanMyMonitors"
+                  >
+                    <q-tooltip>Detectar monitores conectados (marca, modelo, polegadas, série) e enviar ao Inventário</q-tooltip>
+                  </q-btn>
+                </div>
+
+                <div v-if="connectedMonitors.length > 0" class="column q-gutter-y-xs">
+                  <div
+                    v-for="(mon, midx) in connectedMonitors"
+                    :key="`${mon.serial_number || mon.model || midx}-${midx}`"
+                    class="row items-center justify-between q-px-xs q-py-xs"
+                    style="border-radius: 6px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(153, 221, 200, 0.16)"
+                  >
+                    <div class="row items-center no-wrap" style="gap: 6px; min-width: 0">
+                      <q-icon
+                        :name="mon.is_internal ? 'laptop_windows' : 'desktop_windows'"
+                        size="14px"
+                        :color="mon.is_internal ? 'amber-4' : 'teal-3'"
+                      />
+                      <div style="min-width: 0">
+                        <div class="text-caption text-weight-bold ellipsis" style="line-height: 1.25">
+                          {{ mon.short_label || `${mon.manufacturer} ${mon.model}` }}
+                        </div>
+                        <div class="text-caption text-grey-5" style="font-size: 10.5px; line-height: 1.2">
+                          {{ mon.is_internal ? "Tela Integrada" : "Monitor Externo" }}
+                          <span v-if="mon.connection"> &bull; {{ mon.connection }}</span>
+                          <span v-if="mon.resolution"> &bull; {{ mon.resolution }}</span>
+                          <span v-if="mon.serial_number"> &bull; S/N: {{ mon.serial_number }}</span>
+                          <span v-if="mon.year"> &bull; {{ mon.year }}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <q-badge
+                      v-if="mon.patrimonio"
+                      color="teal-8"
+                      text-color="white"
+                      style="font-size: 10px; border-radius: 4px"
+                    >
+                      {{ mon.patrimonio }}
+                    </q-badge>
+                  </div>
+                </div>
+                <div v-else class="text-caption text-grey-5" style="font-size: 11px">
+                  Ainda não escaneado — clique em <b>Escanear Telas</b> para detectar marca, modelo e série automaticamente.
+                </div>
+              </div>
+            </div>
+
             <div class="trmm-spec-row">
               <div class="trmm-spec-icon trmm-spec-icon--sky">
                 <q-icon name="public" size="15px" />
@@ -752,6 +828,7 @@ import {
   fleetDomainMap,
   fetchAgentInventoryTag,
   saveAgentInventoryTag,
+  scanAgentMonitors,
   getEntityBadgeColor,
   updateAgentMeshPauseNote,
 } from "@/api/enhanced";
@@ -810,6 +887,10 @@ export default {
     const showJoinAdDialog = ref(false);
     const joinAdLoading = ref(false);
     const inventoryTag = ref(null);
+    const scanningMonitors = ref(false);
+    const connectedMonitors = computed(() =>
+      Array.isArray(inventoryTag.value?.monitors) ? inventoryTag.value.monitors : [],
+    );
     const showPatrimonioDialog = ref(false);
     const savingPatrimonio = ref(false);
     const patrimonioForm = ref({
@@ -1126,6 +1207,23 @@ export default {
       if (selectedAgent.value) getSummary();
     });
 
+    async function runScanMyMonitors() {
+      if (!selectedAgent.value) return;
+      scanningMonitors.value = true;
+      try {
+        const res = await scanAgentMonitors(selectedAgent.value);
+        const updatedTag = await fetchAgentInventoryTag(selectedAgent.value);
+        inventoryTag.value = updatedTag;
+        notifySuccess(
+          `${res.displays_found} tela(s) detectada(s) em ${res.hostname} e sincronizada(s) no Inventário!`,
+        );
+      } catch (e) {
+        notifyError(e?.response?.data?.error || "Falha ao escanear monitores deste computador.");
+      } finally {
+        scanningMonitors.value = false;
+      }
+    }
+
     function copySpecValue(val) {
       if (!val) return;
       copyToClipboard(String(val)).then(() => {
@@ -1194,11 +1292,14 @@ export default {
       joinAdForm,
       adDomainInfo,
       inventoryTag,
+      scanningMonitors,
+      connectedMonitors,
       showPatrimonioDialog,
       savingPatrimonio,
       patrimonioForm,
 
       // methods
+      runScanMyMonitors,
       getSummary,
       refreshSummary,
       diskBarColor,

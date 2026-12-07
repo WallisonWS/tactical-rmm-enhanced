@@ -3975,6 +3975,10 @@ def _infer_inventory_category(
         return cat_norm, subtype.strip()
 
     combined = f"{cat_norm} {name} {manufacturer} {subtype}".lower()
+    if any(k in combined for k in ("celular", "smartphone", "mobile", "iphone", "galaxy", "redmi", "xiaomi", "motorola", "moto g", "moto e", "tablet", "ipad", "imei")):
+        return "celular_mobile", subtype.strip() or "Smartphone Corporativo"
+    if any(k in combined for k in ("monitor", "display", "tela", "thinkvision", "ultrawide", "barco", "eizo")):
+        return "monitor", subtype.strip() or "Monitor Externo"
     if any(k in combined for k in ("passivo", "patch panel", "patchpanel", "rack", "keystone", "tomada", "fibra", "cabo", "bandeja", "conversor")):
         return "passivo_rede", subtype.strip() or "Infraestrutura Passiva"
     if any(k in combined for k in ("ativo de rede", "ativo_rede", "switch", "roteador", "router", "firewall", "mikrotik", "ubiquiti", "unifi", "aruba", "cisco", "fortinet", "access point", "ap ", "tplink", "tp-link", "meraki", "pfsense", "opnsense", "gateway")):
@@ -4020,7 +4024,9 @@ def _is_agentless_inventory_agent(
 
 
 def _serialize_agent_inventory_row(
-    ag: Agent, tag: Optional[InventoryAsset]
+    ag: Agent,
+    tag: Optional[InventoryAsset],
+    live_monitors: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     prof = _extract_wmi_profile(ag, include_services=False)
     local_ips = _extract_agent_ips(ag)
@@ -4037,6 +4043,7 @@ def _serialize_agent_inventory_row(
         category = "ativo_monitorado" if has_real_agent else "estacao_sem_agente"
 
     wmi = ag.wmi_detail if isinstance(ag.wmi_detail, dict) else {}
+    tag_extra = tag.extra_data if (tag and isinstance(tag.extra_data, dict)) else {}
     exact_func = str(wmi.get("exact_function") or "").strip()
     raw_notes = (tag.notes if tag and tag.notes else "").strip()
     if not raw_notes and exact_func:
@@ -4062,6 +4069,12 @@ def _serialize_agent_inventory_row(
         if has_real_agent
         else (exact_func or (tag.operating_system if tag else "") or "")
     )
+
+    monitors_list: List[Dict[str, Any]] = []
+    if live_monitors is not None:
+        monitors_list = live_monitors
+    elif isinstance(tag_extra.get("monitors"), list):
+        monitors_list = list(tag_extra.get("monitors") or [])
 
     return {
         "row_key": f"agent:{ag.agent_id}",
@@ -4093,6 +4106,11 @@ def _serialize_agent_inventory_row(
         "status": ag.status if has_real_agent else ((tag.status if tag and tag.status else "") or "ativo"),
         "source": "agent_sync" if has_real_agent else ((tag.source if tag and tag.source else "") or "lan_discovery"),
         "notes": raw_notes,
+        "monitors": monitors_list,
+        "monitor_count": len(monitors_list),
+        "monitors_scanned_at": str(tag_extra.get("monitors_scanned_at") or ""),
+        "extra_data": tag_extra,
+        "mobile_presence": None,
         "matched_agent_id": ag.agent_id if has_real_agent else None,
         "matched_agent_hostname": ag.hostname if has_real_agent else "",
         "matched_agent_status": ag.status if has_real_agent else "",
@@ -4106,15 +4124,30 @@ def _serialize_agent_inventory_row(
 def _serialize_standalone_inventory_row(
     asset: InventoryAsset, tactical_lookup: Dict[str, Agent]
 ) -> Dict[str, Any]:
+    from agents.inventory_mobile import compute_mobile_presence
+
     ip_clean = (asset.ip_address or "").strip()
     name_upper = (asset.name or "").strip().upper()
+    ex = asset.extra_data if isinstance(asset.extra_data, dict) else {}
+
     matched_ag: Optional[Agent] = None
-    if ip_clean:
-        matched_ag = tactical_lookup.get(f"ip:{ip_clean}")
-    if matched_ag is None and name_upper:
-        matched_ag = tactical_lookup.get(f"host:{name_upper}") or tactical_lookup.get(
-            f"host:{name_upper.split('.')[0]}"
-        )
+    if asset.category == "monitor":
+        linked_host = str(ex.get("linked_agent_hostname") or "").strip().upper()
+        if linked_host:
+            matched_ag = tactical_lookup.get(f"host:{linked_host}")
+    elif asset.category != "celular_mobile":
+        if ip_clean:
+            matched_ag = tactical_lookup.get(f"ip:{ip_clean}")
+        if matched_ag is None and name_upper:
+            matched_ag = tactical_lookup.get(f"host:{name_upper}") or tactical_lookup.get(
+                f"host:{name_upper.split('.')[0]}"
+            )
+
+    mobile_presence = (
+        compute_mobile_presence(asset)
+        if asset.category == "celular_mobile"
+        else None
+    )
 
     return {
         "row_key": f"asset:{asset.pk}",
@@ -4143,13 +4176,18 @@ def _serialize_standalone_inventory_row(
         "status": asset.status or "ativo",
         "source": asset.source or "manual",
         "notes": asset.notes,
-        "matched_agent_id": matched_ag.agent_id if matched_ag else None,
-        "matched_agent_hostname": matched_ag.hostname if matched_ag else "",
+        "monitors": [],
+        "monitor_count": 0,
+        "monitors_scanned_at": "",
+        "extra_data": ex,
+        "mobile_presence": mobile_presence,
+        "matched_agent_id": matched_ag.agent_id if matched_ag else (ex.get("linked_agent_id") or None),
+        "matched_agent_hostname": matched_ag.hostname if matched_ag else str(ex.get("linked_agent_hostname") or ""),
         "matched_agent_status": matched_ag.status if matched_ag else "",
         "matched_agent_site": (
             f"{matched_ag.site.client.name} / {matched_ag.site.name}"
             if matched_ag
-            else ""
+            else str(ex.get("linked_agent_site") or "")
         ),
         "updated_at": asset.updated_at.isoformat() if asset.updated_at else "",
     }
@@ -4179,6 +4217,25 @@ def _apply_inventory_fields(asset: InventoryAsset, data: Dict[str, Any]) -> None
         asset.notes = str(data.get("notes")).strip()
     if "category" in data and str(data.get("category") or "").strip() in INVENTORY_VALID_CATEGORIES:
         asset.category = str(data.get("category")).strip()
+
+    # Optional mobile/monitor extra metadata fields
+    extra_keys = ("imei", "phone_number", "unit_wifi_ssids", "timeout_minutes")
+    if any(k in data for k in extra_keys):
+        ex = dict(asset.extra_data or {})
+        if "imei" in data and data.get("imei") is not None:
+            ex["imei"] = str(data.get("imei")).strip()[:60]
+        if "phone_number" in data and data.get("phone_number") is not None:
+            ex["phone_number"] = str(data.get("phone_number")).strip()[:40]
+        if "unit_wifi_ssids" in data and data.get("unit_wifi_ssids") is not None:
+            raw_ss = data.get("unit_wifi_ssids")
+            if isinstance(raw_ss, str):
+                ex["unit_wifi_ssids"] = [s.strip() for s in raw_ss.replace(";", ",").split(",") if s.strip()]
+            elif isinstance(raw_ss, list):
+                ex["unit_wifi_ssids"] = [str(s).strip() for s in raw_ss if str(s).strip()]
+        if "timeout_minutes" in data and data.get("timeout_minutes") is not None:
+            with suppress(Exception):
+                ex["timeout_minutes"] = max(3, min(1440, int(data.get("timeout_minutes") or 15)))
+        asset.extra_data = ex
 
 
 class FleetInventoryAssetsView(APIView):
@@ -4214,25 +4271,67 @@ class FleetInventoryAssetsView(APIView):
         agents_list = list(agents_qs)
         tactical_lookup = _build_agent_match_lookup(agents_list)
 
-        standalone_qs = (
+        standalone_list = list(
             InventoryAsset.objects.filter_by_role(request.user)
             .filter(agent__isnull=True)
             .select_related("site__client")
             .order_by("site__client__name", "site__name", "name")
         )
 
+        # Build live monitor lookup per agent so PC rows always show live Patrimonio & monitor count
+        monitors_by_agent: Dict[str, List[Dict[str, Any]]] = {}
+        for asset in standalone_list:
+            if asset.category != "monitor" or asset.status == "desconectado":
+                continue
+            ex = asset.extra_data if isinstance(asset.extra_data, dict) else {}
+            linked_id = str(ex.get("linked_agent_id") or "").strip()
+            if not linked_id:
+                continue
+            monitors_by_agent.setdefault(linked_id, []).append(
+                {
+                    "asset_id": asset.pk,
+                    "patrimonio": asset.patrimonio or "",
+                    "manufacturer": asset.manufacturer or "",
+                    "model": asset.model_name or "",
+                    "serial_number": asset.serial_number or "",
+                    "inches": ex.get("inches") or 0,
+                    "size_label": ex.get("size_label") or "",
+                    "connection": ex.get("connection") or "",
+                    "resolution": ex.get("resolution") or "",
+                    "year": ex.get("manufacture_year") or 0,
+                    "is_internal": bool(ex.get("is_internal")),
+                    "screen_kind": asset.asset_subtype or ("Tela Integrada (Notebook)" if ex.get("is_internal") else "Monitor Externo"),
+                    "short_label": (asset.name or "").split(" — ")[0],
+                }
+            )
+
         rows: List[Dict[str, Any]] = []
         for ag in agents_list:
             tag = getattr(ag, "inventory_record", None)
-            rows.append(_serialize_agent_inventory_row(ag, tag))
+            live_mons = monitors_by_agent.get(ag.agent_id)
+            rows.append(_serialize_agent_inventory_row(ag, tag, live_monitors=live_mons))
 
-        for asset in standalone_qs:
+        for asset in standalone_list:
             rows.append(_serialize_standalone_inventory_row(asset, tactical_lookup))
 
         summary = {
             "total": len(rows),
             "with_agent": sum(1 for r in rows if r["has_agent"]),
             "agentless_total": sum(1 for r in rows if not r["has_agent"]),
+            "monitores": sum(1 for r in rows if r["category"] == "monitor"),
+            "celulares_mobile": sum(1 for r in rows if r["category"] == "celular_mobile"),
+            "celulares_na_unidade": sum(
+                1
+                for r in rows
+                if r["category"] == "celular_mobile"
+                and (r.get("mobile_presence") or {}).get("presence_state") == "na_unidade"
+            ),
+            "celulares_fora_unidade": sum(
+                1
+                for r in rows
+                if r["category"] == "celular_mobile"
+                and (r.get("mobile_presence") or {}).get("presence_state") == "fora_unidade"
+            ),
             "ativos_rede": sum(1 for r in rows if r["category"] == "ativo_rede"),
             "passivos_rede": sum(1 for r in rows if r["category"] == "passivo_rede"),
             "estacoes_sem_agente": sum(1 for r in rows if r["category"] == "estacao_sem_agente"),
@@ -4657,7 +4756,30 @@ class AgentInventoryTagView(APIView):
             agent_id=agent_id,
         )
         tag = InventoryAsset.objects.filter(agent=ag).first()
-        return Response(_serialize_agent_inventory_row(ag, tag))
+        live_mon_qs = InventoryAsset.objects.filter(
+            category="monitor",
+            agent__isnull=True,
+            extra_data__linked_agent_id=ag.agent_id,
+        ).exclude(status="desconectado")
+        live_mons = [
+            {
+                "asset_id": m.pk,
+                "patrimonio": m.patrimonio or "",
+                "manufacturer": m.manufacturer or "",
+                "model": m.model_name or "",
+                "serial_number": m.serial_number or "",
+                "inches": (m.extra_data or {}).get("inches") or 0,
+                "size_label": (m.extra_data or {}).get("size_label") or "",
+                "connection": (m.extra_data or {}).get("connection") or "",
+                "resolution": (m.extra_data or {}).get("resolution") or "",
+                "year": (m.extra_data or {}).get("manufacture_year") or 0,
+                "is_internal": bool((m.extra_data or {}).get("is_internal")),
+                "screen_kind": m.asset_subtype or "Monitor Externo",
+                "short_label": (m.name or "").split(" — ")[0],
+            }
+            for m in live_mon_qs
+        ]
+        return Response(_serialize_agent_inventory_row(ag, tag, live_monitors=live_mons if live_mons else None))
 
     def post(self, request, agent_id: str) -> Response:
         if not (_has_perm(request, "can_edit_agent") and _has_perm_on_agent(request.user, agent_id)):
