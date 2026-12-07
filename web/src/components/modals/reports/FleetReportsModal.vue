@@ -38,12 +38,10 @@
           dense
           unelevated
           no-caps
-          color="teal-6"
-          text-color="white"
+          style="background: #659B5E; color: #ffffff; border-radius: 7px"
           icon="download"
           :label="`Exportar Excel (${exportRowCount})`"
           class="q-px-sm"
-          style="border-radius: 7px"
           :disable="exportRowCount === 0"
           @click="exportCSV"
         />
@@ -52,12 +50,10 @@
           dense
           unelevated
           no-caps
-          color="indigo-5"
-          text-color="white"
+          style="background: #99DDC8; color: #1E332F; font-weight: 700; border-radius: 7px"
           icon="print"
           :label="`Imprimir / PDF (${exportRowCount})`"
           class="q-px-sm"
-          style="border-radius: 7px"
           :disable="exportRowCount === 0"
           @click="printReport"
         />
@@ -67,6 +63,7 @@
         </q-btn>
       </div>
     </div>
+    <div style="height: 3px; flex: 0 0 auto; background: linear-gradient(90deg, #99DDC8 0%, #95BF74 50%, #659B5E 100%)" />
 
     <!-- Filters & Quick Unit Pills -->
     <div
@@ -200,17 +197,25 @@
       <!-- Precision KPI Summary Strip -->
       <div class="row q-col-gutter-xs q-mt-xs">
         <div class="col-6 col-sm-4 col-md-2">
-          <div class="trmm-kpi-mini" :class="$q.dark.isActive ? 'trmm-kpi-mini--dark' : 'trmm-kpi-mini--light'">
+          <div
+            class="trmm-kpi-mini cursor-pointer"
+            :class="$q.dark.isActive ? 'trmm-kpi-mini--dark' : 'trmm-kpi-mini--light'"
+            @click="selectedReportType = 'all'; selectedStatus = 'all'"
+          >
             <div class="trmm-kpi-mini-lbl">Total no Escopo</div>
             <div class="row items-baseline justify-between">
               <span class="trmm-kpi-mini-val text-primary">{{ kpiStats.total }}</span>
-              <span class="text-caption text-grey-5">{{ kpiStats.withAgent }} c/ agente</span>
+              <span class="text-caption text-grey-5">{{ kpiStats.withAgent }} ag. / {{ kpiStats.agentless }} s/ag.</span>
             </div>
           </div>
         </div>
 
         <div class="col-6 col-sm-4 col-md-2">
-          <div class="trmm-kpi-mini" :class="$q.dark.isActive ? 'trmm-kpi-mini--dark' : 'trmm-kpi-mini--light'">
+          <div
+            class="trmm-kpi-mini cursor-pointer"
+            :class="$q.dark.isActive ? 'trmm-kpi-mini--dark' : 'trmm-kpi-mini--light'"
+            @click="selectedReportType = 'offline_audit'"
+          >
             <div class="trmm-kpi-mini-lbl">Agentes Monitorados</div>
             <div class="row items-center" style="gap: 6px">
               <span class="trmm-kpi-mini-val text-positive">{{ kpiStats.online }}</span>
@@ -222,17 +227,47 @@
         </div>
 
         <div class="col-6 col-sm-4 col-md-2">
-          <div class="trmm-kpi-mini" :class="$q.dark.isActive ? 'trmm-kpi-mini--dark' : 'trmm-kpi-mini--light'">
-            <div class="trmm-kpi-mini-lbl">Sem Agente / Rede &amp; Clín.</div>
-            <div class="row items-baseline justify-between">
-              <span class="trmm-kpi-mini-val text-cyan-4">{{ kpiStats.agentless }}</span>
-              <span class="text-caption text-grey-5">{{ kpiStats.networkAndMedical }} rede/clín.</span>
+          <div
+            class="trmm-kpi-mini cursor-pointer"
+            :class="$q.dark.isActive ? 'trmm-kpi-mini--dark' : 'trmm-kpi-mini--light'"
+            @click="selectedReportType = 'monitors_inventory'"
+          >
+            <div class="trmm-kpi-mini-lbl">Monitores &amp; Celulares</div>
+            <div class="row items-center" style="gap: 8px">
+              <span class="trmm-kpi-mini-val text-indigo-4">{{ kpiStats.monitors }}</span>
+              <span class="text-caption text-grey-5">telas</span>
+              <span class="text-caption text-pink-4 text-weight-bold">{{ kpiStats.mobiles }} cel.</span>
             </div>
           </div>
         </div>
 
         <div class="col-6 col-sm-4 col-md-2">
-          <div class="trmm-kpi-mini" :class="$q.dark.isActive ? 'trmm-kpi-mini--dark' : 'trmm-kpi-mini--light'">
+          <div
+            class="trmm-kpi-mini cursor-pointer"
+            :class="[
+              $q.dark.isActive ? 'trmm-kpi-mini--dark' : 'trmm-kpi-mini--light',
+              kpiStats.overdueLifecycle > 0 ? 'trmm-kpi-mini--alert' : '',
+            ]"
+            @click="selectedReportType = kpiStats.loaned >= kpiStats.inMaintenance && kpiStats.loaned > 0 ? 'loaned_equipment' : 'maintenance_control'"
+          >
+            <div class="trmm-kpi-mini-lbl">Manutenção / Emprestados</div>
+            <div class="row items-center" style="gap: 6px">
+              <span class="trmm-kpi-mini-val text-deep-orange-4">{{ kpiStats.inMaintenance }}</span>
+              <span class="text-caption text-grey-5">man.</span>
+              <span class="text-caption text-purple-4 text-weight-bold">{{ kpiStats.loaned }} empr.</span>
+              <q-badge v-if="kpiStats.overdueLifecycle > 0" color="negative" text-color="white" style="font-size: 9.5px">
+                {{ kpiStats.overdueLifecycle }} atras.
+              </q-badge>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-6 col-sm-4 col-md-2">
+          <div
+            class="trmm-kpi-mini cursor-pointer"
+            :class="$q.dark.isActive ? 'trmm-kpi-mini--dark' : 'trmm-kpi-mini--light'"
+            @click="selectedReportType = 'outside_ad'"
+          >
             <div class="trmm-kpi-mini-lbl">Active Directory (PCs)</div>
             <div class="row items-center" style="gap: 8px">
               <span class="trmm-kpi-mini-val text-teal-4">{{ kpiStats.inAd }}</span>
@@ -244,23 +279,48 @@
 
         <div class="col-6 col-sm-4 col-md-2">
           <div class="trmm-kpi-mini" :class="$q.dark.isActive ? 'trmm-kpi-mini--dark' : 'trmm-kpi-mini--light'">
-            <div class="trmm-kpi-mini-lbl">Patches / Reboot</div>
-            <div class="row items-center" style="gap: 8px">
-              <span class="trmm-kpi-mini-val text-light-blue-4">{{ kpiStats.patchesPending }}</span>
-              <span class="text-caption text-grey-5">patch</span>
-              <span class="text-caption text-orange-4 text-weight-bold">{{ kpiStats.rebootNeeded }} reb</span>
+            <div class="trmm-kpi-mini-lbl">Com Nº Patrimônio</div>
+            <div class="row items-baseline justify-between">
+              <span class="trmm-kpi-mini-val" style="color: #659B5E">{{ kpiStats.withPatrimonio }}</span>
+              <span class="text-caption text-grey-5">{{ kpiStats.patrimonioPct }}% &bull; {{ kpiStats.patchesPending }} patch</span>
             </div>
           </div>
         </div>
+      </div>
 
-        <div class="col-6 col-sm-4 col-md-2">
-          <div class="trmm-kpi-mini" :class="$q.dark.isActive ? 'trmm-kpi-mini--dark' : 'trmm-kpi-mini--light'">
-            <div class="trmm-kpi-mini-lbl">Com Nº Patrimônio</div>
-            <div class="row items-baseline justify-between">
-              <span class="trmm-kpi-mini-val text-emerald-4" style="color: #34d399">{{ kpiStats.withPatrimonio }}</span>
-              <span class="text-caption text-grey-5">{{ kpiStats.patrimonioPct }}%</span>
-            </div>
-          </div>
+      <!-- Interactive Tip Strip -->
+      <div
+        v-if="selectedReportType !== 'unit_summary'"
+        class="row items-center justify-between wrap q-mt-xs q-px-sm q-py-xs trmm-click-hint"
+        :class="$q.dark.isActive ? 'trmm-click-hint--dark' : 'trmm-click-hint--light'"
+      >
+        <div class="row items-center no-wrap text-caption" style="gap: 6px">
+          <q-icon name="touch_app" size="16px" style="color: #659B5E" />
+          <span>
+            <b>Relatório Interativo:</b> clique em qualquer equipamento da lista para visualizar <b>especificações completas (CPU, RAM, Discos, Monitores)</b> e registrar <b>Manutenção</b> ou <b>Empréstimo para uma Pessoa</b>.
+          </span>
+        </div>
+        <div class="row items-center" style="gap: 6px">
+          <q-btn
+            dense
+            outline
+            no-caps
+            size="xs"
+            color="deep-orange-5"
+            icon="build"
+            :label="`Em Manutenção (${kpiStats.inMaintenance})`"
+            @click="selectedReportType = 'maintenance_control'"
+          />
+          <q-btn
+            dense
+            outline
+            no-caps
+            size="xs"
+            color="purple-4"
+            icon="handshake"
+            :label="`Emprestados (${kpiStats.loaned})`"
+            @click="selectedReportType = 'loaned_equipment'"
+          />
         </div>
       </div>
     </div>
@@ -343,6 +403,22 @@
           </q-td>
         </template>
 
+        <template v-slot:body-cell-in_maintenance="props">
+          <q-td :props="props">
+            <span :class="props.row.in_maintenance > 0 ? 'text-deep-orange-4 text-weight-bold' : 'text-grey-6'">
+              {{ props.row.in_maintenance }}
+            </span>
+          </q-td>
+        </template>
+
+        <template v-slot:body-cell-loaned="props">
+          <q-td :props="props">
+            <span :class="props.row.loaned > 0 ? 'text-purple-4 text-weight-bold' : 'text-grey-6'">
+              {{ props.row.loaned }}
+            </span>
+          </q-td>
+        </template>
+
         <template v-slot:body-cell-patrimonio_pct="props">
           <q-td :props="props">
             <q-badge
@@ -356,7 +432,7 @@
         </template>
       </q-table>
 
-      <!-- Mode B: Precision Asset / Compliance Detail Table -->
+      <!-- Mode B: Precision Asset / Compliance Detail Table (Clickable Rows -> Equipment Specs) -->
       <q-table
         v-else
         :rows="filteredRows"
@@ -370,8 +446,9 @@
         :rows-per-page-options="[25, 50, 100, 0]"
         binary-state-sort
         no-data-label="Nenhum equipamento encontrado para este relatório e filtro."
-        class="trmm-fill-table trmm-rep-table"
+        class="trmm-fill-table trmm-rep-table trmm-rep-clickable-table"
         :table-class="$q.dark.isActive ? 'table-bgcolor-dark' : 'table-bgcolor'"
+        @row-click="onReportRowClick"
       >
         <template v-slot:body-cell-patrimonio="props">
           <q-td :props="props">
@@ -379,6 +456,93 @@
               {{ props.row.patrimonio }}
             </q-badge>
             <span v-else class="text-caption text-grey-6">—</span>
+          </q-td>
+        </template>
+
+        <template v-slot:body-cell-hostname="props">
+          <q-td :props="props" style="max-width: 300px; white-space: normal">
+            <div class="row items-center no-wrap" style="gap: 5px">
+              <q-icon name="visibility" size="14px" style="color: #659B5E" />
+              <span class="text-weight-bold trmm-eq-link">{{ props.row.hostname }}</span>
+            </div>
+            <div class="row items-center wrap" style="gap: 4px; margin-top: 2px">
+              <q-badge
+                v-if="props.row.ram_gb > 0"
+                color="blue-grey-8"
+                text-color="white"
+                style="font-size: 9.5px"
+              >
+                {{ props.row.ram_gb }} GB RAM
+              </q-badge>
+              <q-badge
+                v-if="props.row.monitors && props.row.monitors.length > 0"
+                color="indigo-7"
+                text-color="white"
+                style="font-size: 9.5px"
+              >
+                {{ props.row.monitors.length }} {{ props.row.monitors.length === 1 ? "Tela" : "Telas" }}
+              </q-badge>
+              <q-badge
+                v-if="props.row.category === 'monitor' && props.row.matched_agent_hostname"
+                color="indigo-8"
+                text-color="white"
+                style="font-size: 9.5px"
+              >
+                PC: {{ props.row.matched_agent_hostname }}
+              </q-badge>
+            </div>
+          </q-td>
+        </template>
+
+        <template v-slot:body-cell-lifecycle="props">
+          <q-td :props="props" style="max-width: 260px; white-space: normal">
+            <template v-if="props.row.lifecycle?.state === 'emprestado'">
+              <div class="row items-center wrap" style="gap: 4px">
+                <q-badge color="purple-7" text-color="white" class="text-weight-bold">
+                  <q-icon name="handshake" size="11px" class="q-mr-xs" />
+                  Emprestado: {{ props.row.lifecycle.borrower || "Pessoa não inf." }}
+                </q-badge>
+                <q-badge v-if="props.row.lifecycle.is_overdue" color="negative" text-color="white" style="font-size: 9.5px">
+                  ATRASADO (+{{ props.row.lifecycle.days_overdue }}d)
+                </q-badge>
+              </div>
+              <div v-if="props.row.lifecycle.expected_return_br || props.row.lifecycle.borrower_contact" class="text-caption text-grey-5" style="font-size: 10.5px">
+                <span v-if="props.row.lifecycle.borrower_contact">{{ props.row.lifecycle.borrower_contact }}</span>
+                <span v-if="props.row.lifecycle.borrower_contact && props.row.lifecycle.expected_return_br"> &bull; </span>
+                <span v-if="props.row.lifecycle.expected_return_br">Prev: {{ props.row.lifecycle.expected_return_br }}</span>
+              </div>
+            </template>
+            <template v-else-if="props.row.lifecycle?.state === 'manutencao'">
+              <div class="row items-center wrap" style="gap: 4px">
+                <q-badge color="deep-orange-7" text-color="white" class="text-weight-bold">
+                  <q-icon name="build" size="11px" class="q-mr-xs" />
+                  Manutenção{{ props.row.lifecycle.vendor ? `: ${props.row.lifecycle.vendor}` : "" }}
+                </q-badge>
+                <q-badge v-if="props.row.lifecycle.is_overdue" color="negative" text-color="white" style="font-size: 9.5px">
+                  ATRASADO (+{{ props.row.lifecycle.days_overdue }}d)
+                </q-badge>
+              </div>
+              <div v-if="props.row.lifecycle.ticket || props.row.lifecycle.expected_return_br" class="text-caption text-grey-5" style="font-size: 10.5px">
+                <span v-if="props.row.lifecycle.ticket">OS: {{ props.row.lifecycle.ticket }}</span>
+                <span v-if="props.row.lifecycle.ticket && props.row.lifecycle.expected_return_br"> &bull; </span>
+                <span v-if="props.row.lifecycle.expected_return_br">Prev: {{ props.row.lifecycle.expected_return_br }}</span>
+              </div>
+            </template>
+            <template v-else-if="props.row.category === 'celular_mobile' && props.row.mobile_presence">
+              <q-badge
+                :color="
+                  props.row.mobile_presence.presence_state === 'na_unidade'
+                    ? 'positive'
+                    : props.row.mobile_presence.presence_state === 'fora_unidade'
+                      ? 'deep-orange-8'
+                      : 'blue-grey-7'
+                "
+                text-color="white"
+              >
+                {{ props.row.mobile_presence.presence_label }}
+              </q-badge>
+            </template>
+            <span v-else class="text-caption text-grey-6">Em Operação</span>
           </q-td>
         </template>
 
@@ -518,6 +682,13 @@
         </template>
       </q-table>
     </div>
+
+    <!-- Click-to-Inspect Equipment Specification & Lifecycle Modal -->
+    <EquipmentSpecModal
+      v-model="showSpecModal"
+      :item="selectedSpecItem"
+      @updated="onSpecUpdated"
+    />
   </q-card>
 </template>
 
@@ -530,24 +701,33 @@ import {
   fetchInventoryAssets,
   getEntityBadgeColor,
 } from "@/api/enhanced";
+import EquipmentSpecModal from "@/components/modals/agents/EquipmentSpecModal.vue";
 import { notifySuccess, notifyError } from "@/utils/notify";
 
 const CATEGORY_LABELS = {
   ativo_monitorado: "Agente Tactical",
+  monitor: "Monitor / Tela",
+  celular_mobile: "Celular / Mobile",
   estacao_sem_agente: "Estação Sem Agente",
   ativo_rede: "Ativo de Rede",
   passivo_rede: "Passivo de Rede",
   equipamento_medico: "Equipamento Médico",
   impressora_periferico: "Impressora / CFTV",
+  em_manutencao: "Em Manutenção",
+  emprestado: "Emprestado",
 };
 
 const CATEGORY_COLORS = {
   ativo_monitorado: "primary",
+  monitor: "indigo-7",
+  celular_mobile: "pink-7",
   estacao_sem_agente: "amber-9",
   ativo_rede: "teal-7",
   passivo_rede: "indigo-6",
   equipamento_medico: "deep-purple-6",
   impressora_periferico: "cyan-8",
+  em_manutencao: "deep-orange-7",
+  emprestado: "purple-7",
 };
 
 function formatDateTimePt(isoVal) {
@@ -587,6 +767,9 @@ function cleanSerial(val) {
 
 export default {
   name: "FleetReportsModal",
+  components: {
+    EquipmentSpecModal,
+  },
   props: {
     initialReportType: {
       type: String,
@@ -611,6 +794,8 @@ export default {
     const selectedStatus = ref("all");
     const searchQuery = ref("");
     const includeAgentlessPcsInAd = ref(true);
+    const showSpecModal = ref(false);
+    const selectedSpecItem = ref(null);
 
     watch(
       () => props.initialReportType,
@@ -627,10 +812,16 @@ export default {
       { label: "5. Patches Pendentes & Reinicialização Necessária", value: "patches_reboot", icon: "system_update_alt" },
       { label: "6. Saúde & Alertas (Checks com Falha / Vencidos)", value: "health_checks", icon: "health_and_safety" },
       { label: "7. Agentes Offline / Vencidos (Monitorados)", value: "offline_audit", icon: "cloud_off" },
+      { label: "8. Equipamentos em Manutenção (Assistência Técnica)", value: "maintenance_control", icon: "build_circle" },
+      { label: "9. Equipamentos Emprestados (Controle por Pessoa)", value: "loaned_equipment", icon: "handshake" },
+      { label: "10. Monitores & Telas Conectadas (EDID)", value: "monitors_inventory", icon: "monitor" },
+      { label: "11. Celulares & Dispositivos Móveis (Presença)", value: "mobile_fleet", icon: "smartphone" },
     ];
 
     const statusOptions = [
       { label: "Todos os Status", value: "all" },
+      { label: "Em Manutenção (Assistência)", value: "manutencao" },
+      { label: "Emprestados (Com Pessoas)", value: "emprestado" },
       { label: "Com Agente — Online", value: "online" },
       { label: "Com Agente — Offline", value: "offline" },
       { label: "Com Agente — Vencidos (Overdue)", value: "overdue" },
@@ -646,9 +837,10 @@ export default {
 
     const columns = [
       { name: "patrimonio", label: "Patrimônio", field: "patrimonio", sortable: true, align: "left" },
-      { name: "hostname", label: "Equipamento / Hostname", field: "hostname", sortable: true, align: "left" },
+      { name: "hostname", label: "Equipamento (Clique p/ Specs)", field: "hostname", sortable: true, align: "left" },
       { name: "client_name", label: "Empresa / Unidade", field: "client_name", sortable: true, align: "left" },
       { name: "category", label: "Classificação", field: "category_label", sortable: true, align: "left" },
+      { name: "lifecycle", label: "Controle / Situação", field: "lifecycle_sort", sortable: true, align: "left" },
       { name: "sector_location", label: "Setor / Local", field: "sector_location", sortable: true, align: "left" },
       { name: "monitor_status", label: "Status", field: "monitor_status_label", sortable: true, align: "left" },
       { name: "ad_status", label: "Active Directory", field: "ad_label", sortable: true, align: "left" },
@@ -670,16 +862,28 @@ export default {
       { name: "with_agent", label: "Com Agente", field: "with_agent", sortable: true, align: "right" },
       { name: "online", label: "Online", field: "online", sortable: true, align: "right" },
       { name: "offline_overdue", label: "Off / Venc.", field: "offline_overdue", sortable: true, align: "right" },
-      { name: "agentless", label: "Sem Agente", field: "agentless", sortable: true, align: "right" },
+      { name: "monitors", label: "Monitores", field: "monitors", sortable: true, align: "right" },
+      { name: "mobiles", label: "Celulares", field: "mobiles", sortable: true, align: "right" },
+      { name: "in_maintenance", label: "Manut.", field: "in_maintenance", sortable: true, align: "right" },
+      { name: "loaned", label: "Emprest.", field: "loaned", sortable: true, align: "right" },
       { name: "network", label: "Rede", field: "network", sortable: true, align: "right" },
       { name: "medical", label: "Médicos", field: "medical", sortable: true, align: "right" },
       { name: "printers", label: "Impr./CFTV", field: "printers", sortable: true, align: "right" },
       { name: "in_ad", label: "No AD", field: "in_ad", sortable: true, align: "right" },
       { name: "outside_ad", label: "Fora AD (PCs)", field: "outside_ad", sortable: true, align: "right" },
       { name: "patches_pending", label: "Patches", field: "patches_pending", sortable: true, align: "right" },
-      { name: "reboot_needed", label: "Reboot", field: "reboot_needed", sortable: true, align: "right" },
       { name: "patrimonio_pct", label: "Patrimônio", field: "patrimonio_pct", sortable: true, align: "center" },
     ];
+
+    function onReportRowClick(_evt, row) {
+      if (!row) return;
+      selectedSpecItem.value = row;
+      showSpecModal.value = true;
+    }
+
+    function onSpecUpdated() {
+      loadReportData(false);
+    }
 
     function categoryColor(cat) {
       return CATEGORY_COLORS[cat] || "blue-grey-7";
@@ -789,8 +993,23 @@ export default {
             ? (a.logged_username && a.logged_username !== "-" ? a.logged_username : "—")
             : "—";
 
+          const lc = inv?.lifecycle || { state: "em_operacao", state_label: "Em Operação", is_overdue: false, summary_label: "", history: [] };
+          const hw = inv?.hardware_specs || null;
+          const cpuModel = Array.isArray(a.cpu_model) && a.cpu_model.length
+            ? a.cpu_model
+            : Array.isArray(hw?.cpu_model)
+              ? hw.cpu_model
+              : [];
+          const ramGb = Number(hw?.total_ram_gb || 0);
+          const physDisks = Array.isArray(a.physical_disks) && a.physical_disks.length
+            ? a.physical_disks
+            : Array.isArray(hw?.physical_disks)
+              ? hw.physical_disks
+              : [];
+
           merged.push({
             row_key: `agent:${a.agent_id}`,
+            asset_id: inv?.asset_id ?? null,
             agent_id: a.agent_id,
             has_agent: hasAgent,
             hostname: a.hostname || inv?.name || "—",
@@ -798,11 +1017,14 @@ export default {
             site_name: a.site_name || inv?.site_name || "—",
             category,
             category_label: categoryLabel,
+            asset_subtype: inv?.asset_subtype || (a.monitoring_type === "server" ? "Servidor" : "Estação / PC"),
             patrimonio: (inv?.patrimonio || "").trim(),
             sector_location: (inv?.sector_location || "").trim() || "—",
             responsible: (inv?.responsible || "").trim(),
             monitor_status: monitorStatus,
             monitor_status_label: monitorStatusLabel,
+            lifecycle: lc,
+            lifecycle_sort: lc.summary_label || lc.state_label || "Em Operação",
             ad_state: adState,
             domain_name: domainName,
             ad_label: adLabel,
@@ -811,8 +1033,34 @@ export default {
             operating_system: osDisplay,
             local_ips: localIp,
             public_ip: hasAgent ? a.public_ip || "—" : "—",
+            mac_address: (inv?.mac_address || "").trim(),
             make_model: makeModel,
+            manufacturer: inv?.manufacturer || "",
+            model_name: inv?.model_name || "",
             serial_number: serialNum,
+            cpu_text: cpuModel.join(" / "),
+            ram_gb: ramGb,
+            graphics_text: a.graphics || hw?.graphics || "",
+            physical_disks_text: physDisks.join(" | "),
+            hardware_specs: {
+              cpu_model: cpuModel,
+              total_ram_gb: ramGb,
+              graphics: a.graphics || hw?.graphics || "",
+              physical_disks: physDisks,
+              plat: a.plat || hw?.plat || "",
+              goarch: a.goarch || hw?.goarch || "",
+              version: hasAgent ? rawVer : "",
+              boot_time: a.boot_time || hw?.boot_time || null,
+              last_seen: hasAgent ? a.last_seen || "" : "",
+              needs_reboot: Boolean(needsReboot),
+              maintenance_mode: Boolean(a.maintenance_mode),
+              monitoring_type: a.monitoring_type || "",
+              description: a.description || "",
+            },
+            monitors: Array.isArray(inv?.monitors) ? inv.monitors : [],
+            mobile_presence: null,
+            extra_data: inv?.extra_data || {},
+            matched_agent_hostname: a.hostname || "",
             has_patches_pending: patchesPending,
             patches_label:
               patchesPending === true ? "Pendente" : patchesPending === false ? "Em Dia" : "N/A",
@@ -828,12 +1076,14 @@ export default {
           });
         }
 
-        // Also include standalone manual/passive inventory items so counts match Inventory 100%
+        // Also include standalone manual/passive/monitor/mobile/maintenance/loan inventory items so counts match Inventory 100%
         for (const item of standaloneAssets) {
           const category = item.category || "passivo_rede";
           const isLanPc = category === "estacao_sem_agente";
+          const lc = item.lifecycle || { state: "em_operacao", state_label: "Em Operação", is_overdue: false, summary_label: "", history: [] };
           merged.push({
             row_key: item.row_key || `asset:${item.asset_id}`,
+            asset_id: item.asset_id ?? null,
             agent_id: null,
             has_agent: false,
             hostname: item.name || "—",
@@ -841,11 +1091,21 @@ export default {
             site_name: item.site_name || "—",
             category,
             category_label: item.category_label || CATEGORY_LABELS[category] || category,
+            asset_subtype: item.asset_subtype || "",
             patrimonio: (item.patrimonio || "").trim(),
             sector_location: (item.sector_location || "").trim() || "—",
             responsible: (item.responsible || "").trim(),
             monitor_status: "agentless",
-            monitor_status_label: "Inventário LAN",
+            monitor_status_label:
+              category === "celular_mobile" && item.mobile_presence
+                ? item.mobile_presence.presence_label
+                : category === "monitor"
+                  ? item.status === "desconectado"
+                    ? "Desconectado"
+                    : "Monitor EDID"
+                  : "Inventário LAN",
+            lifecycle: lc,
+            lifecycle_sort: lc.summary_label || lc.state_label || "Em Operação",
             ad_state: isLanPc ? "outside_ad_lan" : "na",
             domain_name: isLanPc ? "WORKGROUP" : "—",
             ad_label: isLanPc ? "Workgroup (Sem Agente)" : "N/A",
@@ -854,8 +1114,20 @@ export default {
             operating_system: item.operating_system || item.asset_subtype || "—",
             local_ips: (item.ip_address || "").trim() || "—",
             public_ip: "—",
+            mac_address: (item.mac_address || "").trim(),
             make_model: cleanMakeModel(item.manufacturer, item.model_name, ""),
+            manufacturer: item.manufacturer || "",
+            model_name: item.model_name || "",
             serial_number: cleanSerial(item.serial_number),
+            cpu_text: "",
+            ram_gb: 0,
+            graphics_text: "",
+            physical_disks_text: "",
+            hardware_specs: null,
+            monitors: [],
+            mobile_presence: item.mobile_presence || null,
+            extra_data: item.extra_data || {},
+            matched_agent_hostname: item.matched_agent_hostname || "",
             has_patches_pending: null,
             patches_label: "N/A",
             needs_reboot: null,
@@ -935,6 +1207,10 @@ export default {
       return unitScopedRows.value.filter((row) => {
         if (selectedStatus.value === "with_agent") {
           if (!row.has_agent) return false;
+        } else if (selectedStatus.value === "manutencao") {
+          if (row.lifecycle?.state !== "manutencao") return false;
+        } else if (selectedStatus.value === "emprestado") {
+          if (row.lifecycle?.state !== "emprestado") return false;
         } else if (selectedStatus.value !== "all" && row.monitor_status !== selectedStatus.value) {
           return false;
         }
@@ -958,6 +1234,14 @@ export default {
         } else if (selectedReportType.value === "offline_audit") {
           if (!row.has_agent) return false;
           if (row.monitor_status !== "offline" && row.monitor_status !== "overdue") return false;
+        } else if (selectedReportType.value === "maintenance_control") {
+          if (row.lifecycle?.state !== "manutencao") return false;
+        } else if (selectedReportType.value === "loaned_equipment") {
+          if (row.lifecycle?.state !== "emprestado") return false;
+        } else if (selectedReportType.value === "monitors_inventory") {
+          if (row.category !== "monitor" && !(row.monitors && row.monitors.length > 0)) return false;
+        } else if (selectedReportType.value === "mobile_fleet") {
+          if (row.category !== "celular_mobile") return false;
         }
 
         if (q) {
@@ -967,15 +1251,24 @@ export default {
             row.site_name,
             row.category_label,
             row.logged_username,
+            row.responsible,
             row.operating_system,
             row.local_ips,
             row.public_ip,
+            row.mac_address,
             row.domain_name,
             row.ad_label,
             row.make_model,
             row.serial_number,
             row.patrimonio,
             row.sector_location,
+            row.cpu_text,
+            row.lifecycle?.borrower,
+            row.lifecycle?.borrower_contact,
+            row.lifecycle?.vendor,
+            row.lifecycle?.ticket,
+            row.lifecycle?.reason,
+            row.matched_agent_hostname,
             row.notes,
           ]
             .filter(Boolean)
@@ -1009,6 +1302,10 @@ export default {
             overdue: 0,
             offline_overdue: 0,
             agentless: 0,
+            monitors: 0,
+            mobiles: 0,
+            in_maintenance: 0,
+            loaned: 0,
             network: 0,
             medical: 0,
             printers: 0,
@@ -1038,6 +1335,10 @@ export default {
         } else {
           g.agentless += 1;
         }
+        if (r.category === "monitor") g.monitors += 1;
+        if (r.category === "celular_mobile") g.mobiles += 1;
+        if (r.lifecycle?.state === "manutencao") g.in_maintenance += 1;
+        if (r.lifecycle?.state === "emprestado") g.loaned += 1;
         if (r.category === "ativo_rede" || r.category === "passivo_rede") g.network += 1;
         if (r.category === "equipamento_medico") g.medical += 1;
         if (r.category === "impressora_periferico") g.printers += 1;
@@ -1066,6 +1367,10 @@ export default {
             overdue: acc.overdue + g.overdue,
             offline_overdue: acc.offline_overdue + g.offline_overdue,
             agentless: acc.agentless + g.agentless,
+            monitors: acc.monitors + g.monitors,
+            mobiles: acc.mobiles + g.mobiles,
+            in_maintenance: acc.in_maintenance + g.in_maintenance,
+            loaned: acc.loaned + g.loaned,
             network: acc.network + g.network,
             medical: acc.medical + g.medical,
             printers: acc.printers + g.printers,
@@ -1086,6 +1391,10 @@ export default {
             overdue: 0,
             offline_overdue: 0,
             agentless: 0,
+            monitors: 0,
+            mobiles: 0,
+            in_maintenance: 0,
+            loaned: 0,
             network: 0,
             medical: 0,
             printers: 0,
@@ -1120,6 +1429,11 @@ export default {
       let offline = 0;
       let overdue = 0;
       let agentless = 0;
+      let monitors = 0;
+      let mobiles = 0;
+      let inMaintenance = 0;
+      let loaned = 0;
+      let overdueLifecycle = 0;
       let networkAndMedical = 0;
       let inAd = 0;
       let outsideAd = 0;
@@ -1138,6 +1452,11 @@ export default {
         } else {
           agentless += 1;
         }
+        if (r.category === "monitor") monitors += 1;
+        if (r.category === "celular_mobile") mobiles += 1;
+        if (r.lifecycle?.state === "manutencao") inMaintenance += 1;
+        if (r.lifecycle?.state === "emprestado") loaned += 1;
+        if (r.lifecycle?.is_overdue) overdueLifecycle += 1;
         if (
           r.category === "ativo_rede" ||
           r.category === "passivo_rede" ||
@@ -1158,6 +1477,11 @@ export default {
         offline,
         overdue,
         agentless,
+        monitors,
+        mobiles,
+        inMaintenance,
+        loaned,
+        overdueLifecycle,
         networkAndMedical,
         inAd,
         outsideAd,
@@ -1203,6 +1527,10 @@ export default {
           "Offline",
           "Vencidos (Overdue)",
           "Sem Agente (LAN/Manual)",
+          "Monitores",
+          "Celulares",
+          "Em Manutencao",
+          "Emprestados",
           "Ativos/Passivos Rede",
           "Equipamentos Medicos",
           "Impressoras/CFTV",
@@ -1225,6 +1553,10 @@ export default {
               g.offline,
               g.overdue,
               g.agentless,
+              g.monitors,
+              g.mobiles,
+              g.in_maintenance,
+              g.loaned,
               g.network,
               g.medical,
               g.printers,
@@ -1247,6 +1579,17 @@ export default {
           "Unidade/Site",
           "Classificacao",
           "Setor/Localizacao",
+          "Responsavel",
+          "Situacao Controle",
+          "Emprestado Para / Assistencia",
+          "Contato / OS",
+          "Motivo / Defeito",
+          "Data Inicio",
+          "Previsao Retorno",
+          "Atrasado",
+          "Processador (CPU)",
+          "Memoria RAM",
+          "Monitores Conectados",
           "Monitoramento/Status",
           "Active Directory",
           "Dominio/Workgroup",
@@ -1254,6 +1597,7 @@ export default {
           "SO / Funcao Clinica",
           "IP Local (LAN)",
           "IP Publico",
+          "MAC",
           "Fabricante/Modelo",
           "Numero de Serie",
           "Patches",
@@ -1263,6 +1607,15 @@ export default {
         ];
         lines = [headers.map(escapeCell).join(";")];
         for (const r of filteredRows.value) {
+          const lc = r.lifecycle || {};
+          const personOrVendor = lc.state === "emprestado" ? lc.borrower : lc.state === "manutencao" ? lc.vendor : "";
+          const contactOrTicket = lc.state === "emprestado" ? lc.borrower_contact : lc.state === "manutencao" ? lc.ticket : "";
+          const monsText =
+            r.monitors && r.monitors.length > 0
+              ? `${r.monitors.length} tela(s): ${r.monitors.map((m) => m.short_label).join(" | ")}`
+              : r.category === "monitor" && r.matched_agent_hostname
+                ? `PC: ${r.matched_agent_hostname}`
+                : "-";
           lines.push(
             [
               r.patrimonio || "-",
@@ -1271,6 +1624,17 @@ export default {
               r.site_name,
               r.category_label,
               r.sector_location || "-",
+              r.responsible || "-",
+              lc.state_label || "Em Operacao",
+              personOrVendor || "-",
+              contactOrTicket || "-",
+              lc.reason || "-",
+              lc.started_at_br || "-",
+              lc.expected_return_br || "-",
+              lc.is_overdue ? `SIM (+${lc.days_overdue}d)` : "Nao",
+              r.cpu_text || "-",
+              r.ram_gb > 0 ? `${r.ram_gb} GB` : "-",
+              monsText,
               r.monitor_status_label,
               r.ad_label,
               r.domain_name || "-",
@@ -1278,6 +1642,7 @@ export default {
               r.operating_system || "-",
               r.local_ips || "-",
               r.public_ip || "-",
+              r.mac_address || "-",
               r.make_model || "-",
               r.serial_number || "-",
               r.patches_label,
@@ -1325,17 +1690,17 @@ export default {
             <th>Empresa</th>
             <th>Unidade</th>
             <th>Total</th>
-            <th>Com Agente</th>
+            <th>Agentes</th>
             <th>Online</th>
             <th>Off/Venc.</th>
-            <th>Sem Agente</th>
+            <th>Monit.</th>
+            <th>Celul.</th>
+            <th>Manut.</th>
+            <th>Emprest.</th>
             <th>Rede</th>
             <th>Médicos</th>
-            <th>Impr./CFTV</th>
             <th>No AD</th>
             <th>Fora AD</th>
-            <th>Patches</th>
-            <th>Reboot</th>
             <th>Patrimônio</th>
           </tr>`;
         tableBodyHtml = unitSummaryRows.value
@@ -1348,14 +1713,14 @@ export default {
             <td style="text-align:right">${g.with_agent}</td>
             <td style="text-align:right">${g.online}</td>
             <td style="text-align:right">${g.offline_overdue}</td>
-            <td style="text-align:right">${g.agentless}</td>
+            <td style="text-align:right">${g.monitors}</td>
+            <td style="text-align:right">${g.mobiles}</td>
+            <td style="text-align:right">${g.in_maintenance}</td>
+            <td style="text-align:right">${g.loaned}</td>
             <td style="text-align:right">${g.network}</td>
             <td style="text-align:right">${g.medical}</td>
-            <td style="text-align:right">${g.printers}</td>
             <td style="text-align:right">${g.in_ad}</td>
             <td style="text-align:right">${g.outside_ad}</td>
-            <td style="text-align:right">${g.patches_pending}</td>
-            <td style="text-align:right">${g.reboot_needed}</td>
             <td style="text-align:center">${g.with_patrimonio}/${g.total} (${g.patrimonio_pct}%)</td>
           </tr>`,
           )
@@ -1364,32 +1729,62 @@ export default {
         tableHeadHtml = `
           <tr>
             <th>Patrimônio</th>
-            <th>Equipamento</th>
+            <th>Equipamento / Setor</th>
             <th>Empresa / Unidade</th>
             <th>Classificação</th>
+            <th>Controle / Pessoa / Assistência</th>
             <th>Status</th>
-            <th>Active Directory</th>
             <th>SO / Função</th>
             <th>IP Local</th>
-            <th>Fabricante / Modelo</th>
-            <th>Patches / Reboot</th>
+            <th>Fabricante / Modelo / Hardware</th>
+            <th>Série / Telas</th>
           </tr>`;
         tableBodyHtml = filteredRows.value
-          .map(
-            (r) => `
-          <tr>
+          .map((r, idx) => {
+            const lc = r.lifecycle || {};
+            const lcHtml =
+              lc.state === "emprestado"
+                ? `<span class="tag-loan">EMPRESTADO</span> <b>${escHtml(lc.borrower || "—")}</b>${lc.borrower_contact ? `<br><small>${escHtml(lc.borrower_contact)}</small>` : ""}${lc.expected_return_br ? `<br><small>Prev: ${escHtml(lc.expected_return_br)}</small>` : ""}${lc.is_overdue ? ' <span class="tag-late">ATRASADO</span>' : ""}`
+                : lc.state === "manutencao"
+                  ? `<span class="tag-maint">MANUTENÇÃO</span> <b>${escHtml(lc.vendor || "Assistência")}</b>${lc.ticket ? ` (OS ${escHtml(lc.ticket)})` : ""}${lc.expected_return_br ? `<br><small>Prev: ${escHtml(lc.expected_return_br)}</small>` : ""}${lc.is_overdue ? ' <span class="tag-late">ATRASADO</span>' : ""}`
+                  : "<span style=\"color:#64748b\">Em Operação</span>";
+            const hwMini = [r.make_model, r.ram_gb > 0 ? `${r.ram_gb} GB RAM` : "", r.cpu_text ? r.cpu_text.slice(0, 42) : ""]
+              .filter((v) => v && v !== "—")
+              .join("<br>");
+            const monHtml =
+              r.monitors && r.monitors.length > 0
+                ? `${r.monitors.length} tela(s): ${r.monitors.map((m) => escHtml(m.short_label)).join(", ")}`
+                : r.category === "monitor" && r.matched_agent_hostname
+                  ? `PC: ${escHtml(r.matched_agent_hostname)}`
+                  : "—";
+            return `
+          <tr class="eq-row" onclick="toggleSpec(${idx})" title="Clique para expandir especificações completas">
             <td>${escHtml(r.patrimonio || "—")}</td>
-            <td><strong>${escHtml(r.hostname)}</strong>${r.sector_location && r.sector_location !== "—" ? `<br><span style="color:#64748b;font-size:9px">${escHtml(r.sector_location)}</span>` : ""}</td>
+            <td><strong>${escHtml(r.hostname)}</strong>${r.sector_location && r.sector_location !== "—" ? `<br><span style="color:#475569;font-size:8.5px">${escHtml(r.sector_location)}</span>` : ""}</td>
             <td>${escHtml(r.client_name)} / ${escHtml(r.site_name)}</td>
             <td>${escHtml(r.category_label)}</td>
+            <td>${lcHtml}</td>
             <td>${escHtml(r.monitor_status_label)}</td>
-            <td>${escHtml(r.ad_label)}</td>
             <td>${escHtml(r.operating_system)}</td>
             <td>${escHtml(r.local_ips)}</td>
-            <td>${escHtml(r.make_model)}</td>
-            <td>${escHtml(r.patches_label)} / ${escHtml(r.reboot_label)}</td>
-          </tr>`,
-          )
+            <td>${hwMini || "—"}</td>
+            <td>${escHtml(r.serial_number)}<br><small style="color:#475569">${monHtml}</small></td>
+          </tr>
+          <tr id="spec-${idx}" class="spec-row" style="display:none">
+            <td colspan="10">
+              <div class="spec-box">
+                <div><b>CPU:</b> ${escHtml(r.cpu_text || "—")}</div>
+                <div><b>RAM:</b> ${r.ram_gb > 0 ? `${r.ram_gb} GB` : "—"}</div>
+                <div><b>GPU:</b> ${escHtml(r.graphics_text || "—")}</div>
+                <div><b>Discos:</b> ${escHtml(r.physical_disks_text || "—")}</div>
+                <div><b>MAC / IP Público:</b> ${escHtml(r.mac_address || "—")} / ${escHtml(r.public_ip || "—")}</div>
+                <div><b>AD / Usuário:</b> ${escHtml(r.ad_label)} (${escHtml(r.logged_username)})</div>
+                <div><b>Responsável:</b> ${escHtml(r.responsible || "—")}</div>
+                <div><b>Motivo / Obs.:</b> ${escHtml(lc.reason || r.notes || "—")}</div>
+              </div>
+            </td>
+          </tr>`;
+          })
           .join("");
       }
 
@@ -1407,47 +1802,77 @@ export default {
           <meta charset="utf-8" />
           <title>${escHtml(reportTitle)} — ${escHtml(scopeLabel.value)}</title>
           <style>
-            @page { size: landscape; margin: 10mm; }
-            body { font-family: "Segoe UI", Arial, sans-serif; margin: 14px; color: #0f172a; }
-            .hdr { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #0f4c5c; padding-bottom: 8px; margin-bottom: 10px; }
-            h1 { font-size: 16px; margin: 0 0 3px; color: #0f4c5c; }
-            .meta { font-size: 10.5px; color: #475569; }
-            .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 12px; font-size: 10.5px; }
+            @page { size: landscape; margin: 9mm; }
+            body { font-family: "Segoe UI", Arial, sans-serif; margin: 14px; color: #090C0B; }
+            .toolbar { display: flex; justify-content: space-between; align-items: center; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; font-size: 11px; }
+            .toolbar button { background: #1E332F; color: #fff; border: none; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-weight: 600; margin-left: 6px; }
+            .toolbar button.sec { background: #659B5E; }
+            .hdr { background: linear-gradient(135deg, #1E332F 0%, #283F3B 100%); color: #fff; padding: 12px 16px; border-radius: 8px; border-bottom: 4px solid #659B5E; display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 10px; }
+            h1 { font-size: 15.5px; margin: 0 0 3px; color: #fff; }
+            .meta { font-size: 10.5px; color: #99DDC8; }
+            .kpis { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-bottom: 10px; font-size: 10px; }
             .kpi { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; }
-            .kpi-lbl { font-size: 9px; text-transform: uppercase; color: #64748b; font-weight: 700; }
-            .kpi-val { font-size: 13px; font-weight: 700; color: #0f172a; margin-top: 2px; }
-            table { width: 100%; border-collapse: collapse; font-size: 9.5px; }
+            .kpi-lbl { font-size: 8.5px; text-transform: uppercase; color: #475569; font-weight: 700; }
+            .kpi-val { font-size: 13px; font-weight: 800; color: #1E332F; margin-top: 2px; }
+            table { width: 100%; border-collapse: collapse; font-size: 9px; }
             thead { display: table-header-group; }
             tr { page-break-inside: avoid; }
-            th, td { border: 1px solid #cbd5e1; padding: 4px 6px; text-align: left; vertical-align: top; }
-            th { background: #0f4c5c; color: #fff; font-weight: 600; }
-            tr:nth-child(even) { background: #f8fafc; }
+            th, td { border: 1px solid #cbd5e1; padding: 4px 5px; text-align: left; vertical-align: top; }
+            th { background: #283F3B; color: #fff; font-weight: 600; }
+            tr.eq-row { cursor: pointer; }
+            tr.eq-row:hover { background: #ecfdf5 !important; }
+            tr:nth-child(4n+1) { background: #f8fafc; }
+            .spec-box { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px 10px; padding: 6px 8px; background: #f0fdf4; border-left: 3px solid #659B5E; font-size: 8.5px; }
+            .tag-loan { background: #7c3aed; color: #fff; padding: 1px 4px; border-radius: 3px; font-size: 8px; font-weight: 700; }
+            .tag-maint { background: #ea580c; color: #fff; padding: 1px 4px; border-radius: 3px; font-size: 8px; font-weight: 700; }
+            .tag-late { background: #dc2626; color: #fff; padding: 1px 4px; border-radius: 3px; font-size: 8px; font-weight: 700; }
             .footer { margin-top: 10px; font-size: 9px; color: #64748b; text-align: right; }
-            @media print { body { margin: 0; } }
+            @media print { body { margin: 0; } .toolbar { display: none !important; } }
           </style>
         </head>
         <body>
+          <div class="toolbar">
+            <div>${selectedReportType.value === "unit_summary" ? "📊 <b>Resumo Executivo por Unidade</b> pronto para impressão ou salvamento em PDF." : "💡 <b>Dica:</b> Clique em qualquer equipamento na tabela para expandir ou recolher suas especificações técnicas antes de imprimir/salvar PDF."}</div>
+            <div>
+              ${selectedReportType.value === "unit_summary" ? "" : '<button class="sec" onclick="toggleAllSpecs()">Expandir / Recolher Specs</button>'}
+              <button onclick="window.print()">🖨️ Imprimir / Salvar PDF</button>
+            </div>
+          </div>
           <div class="hdr">
             <div>
-              <h1>Tactical RMM Enhanced — ${escHtml(reportTitle)}</h1>
+              <h1>Suporte CRD — ${escHtml(reportTitle)}</h1>
               <div class="meta"><strong>Escopo:</strong> ${escHtml(scopeLabel.value)} &bull; <strong>Gerado em:</strong> ${escHtml(nowStr)}</div>
             </div>
             <div class="meta" style="text-align:right"><strong>Registros Exatos:</strong> ${exportRowCount.value}</div>
           </div>
           <div class="kpis">
             <div class="kpi"><div class="kpi-lbl">Total no Escopo</div><div class="kpi-val">${k.total}</div></div>
-            <div class="kpi"><div class="kpi-lbl">Agentes Online / Off</div><div class="kpi-val">${k.online} on / ${k.offline + k.overdue} off</div></div>
-            <div class="kpi"><div class="kpi-lbl">Sem Agente / Rede</div><div class="kpi-val">${k.agentless}</div></div>
-            <div class="kpi"><div class="kpi-lbl">AD / Fora do AD (PCs)</div><div class="kpi-val">${k.inAd} AD / ${k.outsideAd} fora</div></div>
-            <div class="kpi"><div class="kpi-lbl">Patches / Reboot</div><div class="kpi-val">${k.patchesPending} / ${k.rebootNeeded}</div></div>
-            <div class="kpi"><div class="kpi-lbl">Com Patrimônio</div><div class="kpi-val">${k.withPatrimonio} (${k.patrimonioPct}%)</div></div>
+            <div class="kpi"><div class="kpi-lbl">Online / Offline</div><div class="kpi-val">${k.online} / ${k.offline + k.overdue}</div></div>
+            <div class="kpi"><div class="kpi-lbl">Monitores / Celulares</div><div class="kpi-val">${k.monitors} / ${k.mobiles}</div></div>
+            <div class="kpi"><div class="kpi-lbl">Em Manutenção</div><div class="kpi-val" style="color:#ea580c">${k.inMaintenance}</div></div>
+            <div class="kpi"><div class="kpi-lbl">Emprestados</div><div class="kpi-val" style="color:#7c3aed">${k.loaned}</div></div>
+            <div class="kpi"><div class="kpi-lbl">AD / Fora AD</div><div class="kpi-val">${k.inAd} / ${k.outsideAd}</div></div>
+            <div class="kpi"><div class="kpi-lbl">Com Patrimônio</div><div class="kpi-val" style="color:#659B5E">${k.withPatrimonio} (${k.patrimonioPct}%)</div></div>
           </div>
           <table>
             <thead>${tableHeadHtml}</thead>
             <tbody>${tableBodyHtml}</tbody>
           </table>
-          <div class="footer">Relatório oficial gerado pelo Tactical RMM Enhanced em ${escHtml(nowStr)}</div>
-          <script>window.onload = function() { window.print(); };<\/script>
+          <div class="footer">Relatório oficial gerado pelo Suporte CRD (Gestão &amp; Inventário de TI) em ${escHtml(nowStr)}</div>
+          <script>
+            var allExpanded = false;
+            function toggleSpec(i) {
+              var el = document.getElementById("spec-" + i);
+              if (el) el.style.display = el.style.display === "none" ? "table-row" : "none";
+            }
+            function toggleAllSpecs() {
+              allExpanded = !allExpanded;
+              var rows = document.querySelectorAll(".spec-row");
+              for (var i = 0; i < rows.length; i++) {
+                rows[i].style.display = allExpanded ? "table-row" : "none";
+              }
+            }
+          <\/script>
         </body>
         </html>
       `);
@@ -1486,6 +1911,10 @@ export default {
       loadReportData,
       exportCSV,
       printReport,
+      showSpecModal,
+      selectedSpecItem,
+      onReportRowClick,
+      onSpecUpdated,
     };
   },
 };
@@ -1510,8 +1939,7 @@ export default {
 
 .trmm-rep-header {
   flex: 0 0 auto;
-  background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 55%, #0f4c5c 100%);
-  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  background: linear-gradient(135deg, #1E332F 0%, #283F3B 65%, #3C504D 100%);
   gap: 8px 12px;
 }
 
@@ -1628,6 +2056,39 @@ body.body--light .trmm-kpi-mini-lbl {
   font-size: 18px;
   font-weight: 800;
   line-height: 1.25;
+}
+
+.trmm-kpi-mini--alert {
+  border-color: rgba(239, 68, 68, 0.65) !important;
+}
+
+.trmm-click-hint {
+  border-radius: 8px;
+  border: 1px solid rgba(101, 155, 94, 0.35);
+  gap: 8px;
+}
+
+.trmm-click-hint--dark {
+  background: rgba(40, 63, 59, 0.35);
+}
+
+.trmm-click-hint--light {
+  background: rgba(101, 155, 94, 0.08);
+}
+
+.trmm-rep-clickable-table :deep(tbody tr) {
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.trmm-rep-clickable-table :deep(tbody tr:hover) {
+  background: rgba(101, 155, 94, 0.14) !important;
+}
+
+.trmm-eq-link {
+  text-decoration: underline;
+  text-decoration-color: rgba(153, 221, 200, 0.45);
+  text-underline-offset: 2px;
 }
 
 .trmm-rep-table :deep(thead tr th) {

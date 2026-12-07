@@ -1444,6 +1444,8 @@ class InventoryAsset(models.Model):
         ("estacao_sem_agente", "Computador / Servidor (Sem Agente)"),
         ("equipamento_medico", "Equipamento Médico / Diagnose"),
         ("impressora_periferico", "Impressora / Scanner / CFTV / Periférico"),
+        ("em_manutencao", "Equipamento em Manutenção"),
+        ("emprestado", "Equipamento Emprestado"),
     )
 
     objects = PermissionQuerySet.as_manager()

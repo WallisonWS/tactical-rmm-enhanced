@@ -64,6 +64,11 @@ urlpatterns = [
         name="fleet_inventory_scan_mobile_presence",
     ),
     path(
+        "inventory-assets/lifecycle/",
+        views_inventory_ext.EquipmentLifecycleActionView.as_view(),
+        name="fleet_inventory_lifecycle",
+    ),
+    path(
         "inventory-assets/<int:pk>/mobile-movement/",
         views_inventory_ext.MobileMovementActionView.as_view(),
         name="fleet_inventory_mobile_movement",

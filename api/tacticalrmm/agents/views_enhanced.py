@@ -3,6 +3,7 @@ import base64
 import json
 import re
 from contextlib import suppress
+from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 from django.core.cache import cache
@@ -3975,6 +3976,10 @@ def _infer_inventory_category(
         return cat_norm, subtype.strip()
 
     combined = f"{cat_norm} {name} {manufacturer} {subtype}".lower()
+    if any(k in combined for k in ("emprestad", "emprestimo", "empréstim", "cautela")):
+        return "emprestado", subtype.strip() or "Equipamento Emprestado"
+    if any(k in combined for k in ("em_manutencao", "manutencao", "manutenção", "assistencia", "assistência", "conserto", "reparo")):
+        return "em_manutencao", subtype.strip() or "Equipamento em Manutenção"
     if any(k in combined for k in ("celular", "smartphone", "mobile", "iphone", "galaxy", "redmi", "xiaomi", "motorola", "moto g", "moto e", "tablet", "ipad", "imei")):
         return "celular_mobile", subtype.strip() or "Smartphone Corporativo"
     if any(k in combined for k in ("monitor", "display", "tela", "thinkvision", "ultrawide", "barco", "eizo")):
@@ -4023,6 +4028,144 @@ def _is_agentless_inventory_agent(
     )
 
 
+def _format_br_date(iso_date: str) -> str:
+    raw = str(iso_date or "").strip()[:10]
+    if not raw:
+        return ""
+    with suppress(Exception):
+        d = date.fromisoformat(raw)
+        return d.strftime("%d/%m/%Y")
+    return raw
+
+
+def _compute_lifecycle_info(
+    category: str, op_status: str, extra_data: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    ex = extra_data if isinstance(extra_data, dict) else {}
+    lc = ex.get("lifecycle") if isinstance(ex.get("lifecycle"), dict) else {}
+    history = ex.get("lifecycle_history") if isinstance(ex.get("lifecycle_history"), list) else []
+
+    raw_lc_state = str(lc.get("state") or "").strip().lower()
+    op_norm = str(op_status or "").strip().lower()
+
+    if op_norm == "manutencao" or (raw_lc_state == "manutencao" and op_norm != "emprestado"):
+        state = "manutencao"
+    elif op_norm == "emprestado" or (raw_lc_state == "emprestado" and op_norm != "manutencao"):
+        state = "emprestado"
+    elif category == "em_manutencao" and raw_lc_state != "em_operacao" and op_norm not in ("inativo", "baixa"):
+        state = "manutencao"
+    elif category == "emprestado" and raw_lc_state != "em_operacao" and op_norm not in ("inativo", "baixa"):
+        state = "emprestado"
+    else:
+        state = "em_operacao"
+
+    vendor = str(lc.get("vendor") or "").strip()
+    ticket = str(lc.get("ticket") or "").strip()
+    borrower = str(lc.get("borrower") or "").strip()
+    borrower_contact = str(lc.get("borrower_contact") or "").strip()
+    reason = str(lc.get("reason") or "").strip()
+    started_at = str(lc.get("started_at") or "").strip()[:10]
+    expected_return = str(lc.get("expected_return") or "").strip()[:10]
+    updated_by = str(lc.get("updated_by") or "").strip()
+    updated_at = str(lc.get("updated_at") or "").strip()
+
+    today_local = djangotime.localdate()
+    days_elapsed: Optional[int] = None
+    if started_at:
+        with suppress(Exception):
+            days_elapsed = max(0, (today_local - date.fromisoformat(started_at)).days)
+
+    is_overdue = False
+    days_overdue = 0
+    if state in ("manutencao", "emprestado") and expected_return:
+        with suppress(Exception):
+            exp_dt = date.fromisoformat(expected_return)
+            if today_local > exp_dt:
+                is_overdue = True
+                days_overdue = (today_local - exp_dt).days
+
+    if state == "manutencao":
+        state_label = "Em Manutenção"
+        parts = ["Manutenção"]
+        if vendor:
+            parts.append(vendor)
+        if ticket:
+            parts.append(f"OS {ticket}")
+        if expected_return:
+            parts.append(f"Prev: {_format_br_date(expected_return)}")
+        summary_label = " • ".join(parts)
+    elif state == "emprestado":
+        state_label = "Emprestado"
+        parts = [f"Emprestado p/ {borrower}" if borrower else "Emprestado"]
+        if borrower_contact:
+            parts.append(borrower_contact)
+        if expected_return:
+            parts.append(f"Prev: {_format_br_date(expected_return)}")
+        summary_label = " • ".join(parts)
+    else:
+        state_label = "Em Operação"
+        summary_label = ""
+
+    return {
+        "state": state,
+        "state_label": state_label,
+        "vendor": vendor,
+        "ticket": ticket,
+        "borrower": borrower,
+        "borrower_contact": borrower_contact,
+        "reason": reason,
+        "started_at": started_at,
+        "started_at_br": _format_br_date(started_at),
+        "expected_return": expected_return,
+        "expected_return_br": _format_br_date(expected_return),
+        "days_elapsed": days_elapsed,
+        "is_overdue": is_overdue,
+        "days_overdue": days_overdue,
+        "summary_label": summary_label,
+        "updated_by": updated_by,
+        "updated_at": updated_at,
+        "history": history[:50],
+    }
+
+
+def _extract_agent_hw_specs(ag: Agent, has_real_agent: bool) -> Optional[Dict[str, Any]]:
+    if not has_real_agent:
+        return None
+    cpu_list: List[str] = []
+    with suppress(Exception):
+        raw_cpu = ag.cpu_model
+        if isinstance(raw_cpu, list):
+            cpu_list = [str(c).strip() for c in raw_cpu if str(c).strip()]
+        elif raw_cpu:
+            cpu_list = [str(raw_cpu).strip()]
+    graphics_val = ""
+    with suppress(Exception):
+        graphics_val = str(ag.graphics or "").strip()
+    phys_disks: List[str] = []
+    with suppress(Exception):
+        raw_pd = ag.physical_disks
+        if isinstance(raw_pd, list):
+            phys_disks = [str(d).strip() for d in raw_pd if str(d).strip()]
+    total_ram_gb = 0
+    with suppress(Exception):
+        total_ram_gb = int(round(float(ag.total_ram or 0)))
+    return {
+        "cpu_model": cpu_list,
+        "total_ram_gb": total_ram_gb,
+        "graphics": graphics_val,
+        "physical_disks": phys_disks,
+        "plat": ag.plat or "",
+        "goarch": ag.goarch or "",
+        "version": ag.version or "",
+        "boot_time": ag.boot_time,
+        "last_seen": ag.last_seen.isoformat() if ag.last_seen else "",
+        "needs_reboot": bool(ag.needs_reboot),
+        "maintenance_mode": bool(ag.maintenance_mode),
+        "monitoring_type": ag.monitoring_type or "",
+        "description": ag.description or "",
+    }
+
+
 def _serialize_agent_inventory_row(
     ag: Agent,
     tag: Optional[InventoryAsset],
@@ -4044,6 +4187,9 @@ def _serialize_agent_inventory_row(
 
     wmi = ag.wmi_detail if isinstance(ag.wmi_detail, dict) else {}
     tag_extra = tag.extra_data if (tag and isinstance(tag.extra_data, dict)) else {}
+    op_status = (tag.status if tag and tag.status else "") or "ativo"
+    lifecycle = _compute_lifecycle_info(category, op_status, tag_extra)
+    hw_specs = _extract_agent_hw_specs(ag, has_real_agent)
     exact_func = str(wmi.get("exact_function") or "").strip()
     raw_notes = (tag.notes if tag and tag.notes else "").strip()
     if not raw_notes and exact_func:
@@ -4103,7 +4249,10 @@ def _serialize_agent_inventory_row(
         "logged_in_username": ag.logged_in_username or ag.last_logged_in_user or "",
         "sector_location": tag.sector_location if tag else "",
         "responsible": tag.responsible if tag else "",
-        "status": ag.status if has_real_agent else ((tag.status if tag and tag.status else "") or "ativo"),
+        "status": ag.status if has_real_agent else op_status,
+        "operational_status": op_status,
+        "lifecycle": lifecycle,
+        "hardware_specs": hw_specs,
         "source": "agent_sync" if has_real_agent else ((tag.source if tag and tag.source else "") or "lan_discovery"),
         "notes": raw_notes,
         "monitors": monitors_list,
@@ -4148,6 +4297,8 @@ def _serialize_standalone_inventory_row(
         if asset.category == "celular_mobile"
         else None
     )
+    op_status = asset.status or "ativo"
+    lifecycle = _compute_lifecycle_info(asset.category, op_status, ex)
 
     return {
         "row_key": f"asset:{asset.pk}",
@@ -4173,7 +4324,10 @@ def _serialize_standalone_inventory_row(
         "logged_in_username": "",
         "sector_location": asset.sector_location,
         "responsible": asset.responsible,
-        "status": asset.status or "ativo",
+        "status": op_status,
+        "operational_status": op_status,
+        "lifecycle": lifecycle,
+        "hardware_specs": None,
         "source": asset.source or "manual",
         "notes": asset.notes,
         "monitors": [],
@@ -4193,7 +4347,9 @@ def _serialize_standalone_inventory_row(
     }
 
 
-def _apply_inventory_fields(asset: InventoryAsset, data: Dict[str, Any]) -> None:
+def _apply_inventory_fields(asset: InventoryAsset, data: Dict[str, Any], actor: str = "") -> None:
+    prev_state = _compute_lifecycle_info(asset.category, asset.status or "ativo", asset.extra_data).get("state")
+
     text_fields = (
         ("patrimonio", 100),
         ("asset_subtype", 100),
@@ -4218,9 +4374,30 @@ def _apply_inventory_fields(asset: InventoryAsset, data: Dict[str, Any]) -> None
     if "category" in data and str(data.get("category") or "").strip() in INVENTORY_VALID_CATEGORIES:
         asset.category = str(data.get("category")).strip()
 
-    # Optional mobile/monitor extra metadata fields
-    extra_keys = ("imei", "phone_number", "unit_wifi_ssids", "timeout_minutes")
-    if any(k in data for k in extra_keys):
+    # Keep category and operational status synchronized when creating directly in maintenance/loan category
+    if asset.category == "em_manutencao" and (not asset.status or asset.status == "ativo") and "status" not in data:
+        asset.status = "manutencao"
+    elif asset.category == "emprestado" and (not asset.status or asset.status == "ativo") and "status" not in data:
+        asset.status = "emprestado"
+
+    # Optional mobile/monitor/lifecycle extra metadata fields
+    extra_keys = (
+        "imei",
+        "phone_number",
+        "unit_wifi_ssids",
+        "timeout_minutes",
+        "lifecycle_vendor",
+        "lifecycle_ticket",
+        "lifecycle_borrower",
+        "lifecycle_borrower_contact",
+        "lifecycle_reason",
+        "lifecycle_started_at",
+        "lifecycle_expected_return",
+    )
+    has_lc_input = any(k.startswith("lifecycle_") and k in data for k in extra_keys)
+    needs_lc_sync = has_lc_input or asset.status in ("manutencao", "emprestado") or asset.category in ("em_manutencao", "emprestado") or prev_state in ("manutencao", "emprestado")
+
+    if any(k in data for k in extra_keys) or needs_lc_sync:
         ex = dict(asset.extra_data or {})
         if "imei" in data and data.get("imei") is not None:
             ex["imei"] = str(data.get("imei")).strip()[:60]
@@ -4235,6 +4412,87 @@ def _apply_inventory_fields(asset: InventoryAsset, data: Dict[str, Any]) -> None
         if "timeout_minutes" in data and data.get("timeout_minutes") is not None:
             with suppress(Exception):
                 ex["timeout_minutes"] = max(3, min(1440, int(data.get("timeout_minutes") or 15)))
+
+        if needs_lc_sync:
+            lc = dict(ex.get("lifecycle") or {})
+            now = djangotime.now()
+            now_iso = now.isoformat()
+            now_br = djangotime.localtime(now).strftime("%d/%m/%Y %H:%M")
+            today_iso = djangotime.localdate().isoformat()
+
+            if asset.status == "manutencao" or (asset.category == "em_manutencao" and asset.status not in ("ativo", "emprestado", "inativo", "reserva")):
+                new_state = "manutencao"
+                asset.status = "manutencao"
+            elif asset.status == "emprestado" or (asset.category == "emprestado" and asset.status not in ("ativo", "manutencao", "inativo", "reserva")):
+                new_state = "emprestado"
+                asset.status = "emprestado"
+            else:
+                new_state = "em_operacao"
+
+            lc["state"] = new_state
+            if "lifecycle_vendor" in data and data.get("lifecycle_vendor") is not None:
+                lc["vendor"] = str(data.get("lifecycle_vendor")).strip()[:180]
+            if "lifecycle_ticket" in data and data.get("lifecycle_ticket") is not None:
+                lc["ticket"] = str(data.get("lifecycle_ticket")).strip()[:80]
+            if "lifecycle_borrower" in data and data.get("lifecycle_borrower") is not None:
+                lc["borrower"] = str(data.get("lifecycle_borrower")).strip()[:180]
+            if "lifecycle_borrower_contact" in data and data.get("lifecycle_borrower_contact") is not None:
+                lc["borrower_contact"] = str(data.get("lifecycle_borrower_contact")).strip()[:180]
+            if "lifecycle_reason" in data and data.get("lifecycle_reason") is not None:
+                lc["reason"] = str(data.get("lifecycle_reason")).strip()[:300]
+            if "lifecycle_started_at" in data and data.get("lifecycle_started_at") is not None:
+                lc["started_at"] = str(data.get("lifecycle_started_at")).strip()[:10]
+            elif new_state in ("manutencao", "emprestado") and not lc.get("started_at"):
+                lc["started_at"] = today_iso
+            if "lifecycle_expected_return" in data and data.get("lifecycle_expected_return") is not None:
+                lc["expected_return"] = str(data.get("lifecycle_expected_return")).strip()[:10]
+
+            if new_state == "em_operacao" and prev_state in ("manutencao", "emprestado"):
+                hist = list(ex.get("lifecycle_history") or [])
+                hist.insert(
+                    0,
+                    {
+                        "at": now_iso,
+                        "label": now_br,
+                        "state": "em_operacao",
+                        "action": "return_operation",
+                        "actor": actor or asset.imported_by or "TI",
+                        "person_or_vendor": lc.get("borrower") or lc.get("vendor") or "",
+                        "ticket": lc.get("ticket") or "",
+                        "reason": "Retornado à operação normal",
+                        "expected_return": "",
+                    },
+                )
+                ex["lifecycle_history"] = hist[:60]
+                lc["vendor"] = ""
+                lc["ticket"] = ""
+                lc["borrower"] = ""
+                lc["borrower_contact"] = ""
+                lc["reason"] = ""
+                lc["started_at"] = ""
+                lc["expected_return"] = ""
+            elif new_state in ("manutencao", "emprestado") and (new_state != prev_state or not ex.get("lifecycle_history")):
+                hist = list(ex.get("lifecycle_history") or [])
+                hist.insert(
+                    0,
+                    {
+                        "at": now_iso,
+                        "label": now_br,
+                        "state": new_state,
+                        "action": "start_maintenance" if new_state == "manutencao" else "start_loan",
+                        "actor": actor or asset.imported_by or "TI",
+                        "person_or_vendor": lc.get("vendor") if new_state == "manutencao" else lc.get("borrower", ""),
+                        "ticket": lc.get("ticket") or "",
+                        "reason": lc.get("reason") or "",
+                        "expected_return": lc.get("expected_return") or "",
+                    },
+                )
+                ex["lifecycle_history"] = hist[:60]
+
+            lc["updated_by"] = actor or asset.imported_by or ""
+            lc["updated_at"] = now_iso
+            ex["lifecycle"] = lc
+
         asset.extra_data = ex
 
 
@@ -4337,6 +4595,9 @@ class FleetInventoryAssetsView(APIView):
             "estacoes_sem_agente": sum(1 for r in rows if r["category"] == "estacao_sem_agente"),
             "equipamentos_medicos": sum(1 for r in rows if r["category"] == "equipamento_medico"),
             "impressoras_perifericos": sum(1 for r in rows if r["category"] == "impressora_periferico"),
+            "em_manutencao": sum(1 for r in rows if (r.get("lifecycle") or {}).get("state") == "manutencao"),
+            "emprestados": sum(1 for r in rows if (r.get("lifecycle") or {}).get("state") == "emprestado"),
+            "atrasados": sum(1 for r in rows if bool((r.get("lifecycle") or {}).get("is_overdue"))),
             "with_patrimonio": sum(1 for r in rows if bool(r["patrimonio"])),
             "without_patrimonio": sum(1 for r in rows if not r["patrimonio"]),
             "matched_with_agent": sum(1 for r in rows if (not r["has_agent"] and bool(r["matched_agent_id"]))),
@@ -4382,7 +4643,7 @@ class FleetInventoryAssetsView(APIView):
             was_agentless = _is_agentless_inventory_agent(ag, tag)
             tag.site = ag.site
             tag.name = ag.hostname
-            _apply_inventory_fields(tag, data)
+            _apply_inventory_fields(tag, data, actor=request.user.username)
             if not tag.category or tag.category not in INVENTORY_VALID_CATEGORIES:
                 tag.category = "estacao_sem_agente" if was_agentless else "ativo_monitorado"
             if not was_agentless:
@@ -4433,7 +4694,7 @@ class FleetInventoryAssetsView(APIView):
                 return Response({"error": "Sem permissão na unidade de destino."}, status=status.HTTP_403_FORBIDDEN)
             asset.site = new_site
 
-        _apply_inventory_fields(asset, data)
+        _apply_inventory_fields(asset, data, actor=request.user.username)
         if not asset.name:
             return Response({"error": "Informe o Nome / Identificação do equipamento."}, status=status.HTTP_400_BAD_REQUEST)
         if asset.category not in INVENTORY_VALID_CATEGORIES or asset.category == "ativo_monitorado":
@@ -4498,7 +4759,7 @@ class FleetInventoryAssetDetailView(APIView):
             if not _has_perm_on_site(request.user, new_site.pk):
                 return Response({"error": "Sem permissão no site de destino."}, status=status.HTTP_403_FORBIDDEN)
             asset.site = new_site
-        _apply_inventory_fields(asset, data)
+        _apply_inventory_fields(asset, data, actor=request.user.username)
         asset.imported_by = request.user.username
         asset.save()
 

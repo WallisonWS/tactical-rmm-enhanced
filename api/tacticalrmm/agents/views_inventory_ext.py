@@ -1,6 +1,6 @@
 import secrets
 from contextlib import suppress
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from django.conf import settings
 from django.shortcuts import get_object_or_404
@@ -582,3 +582,265 @@ class MobileMovementActionView(APIView):
         asset.extra_data = ex
         asset.save()
         return Response({"status": "ok", "presence": compute_mobile_presence(asset)})
+
+
+class EquipmentLifecycleActionView(APIView):
+    """
+    POST /agents/inventory-assets/lifecycle/
+    Moves ANY equipment (PC with Agent, Monitor, Mobile, Medical, Network, Printer or standalone asset)
+    into Maintenance ('start_maintenance'), Loaned to a Person ('start_loan'), or returns it to normal operation ('return_operation'),
+    storing vendor/borrower/ticket/reason/dates and preserving a full chronological history.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request) -> Response:
+        from agents.views_enhanced import (
+            _build_agent_match_lookup,
+            _compute_lifecycle_info,
+            _is_agentless_inventory_agent,
+            _serialize_agent_inventory_row,
+            _serialize_standalone_inventory_row,
+        )
+
+        if not _has_perm(request, "can_edit_agent"):
+            return Response(
+                {"error": "Permissão insuficiente para atualizar situação do equipamento."},
+                status=http_status.HTTP_403_FORBIDDEN,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        action = str(data.get("action") or "").strip().lower()
+        if action not in ("start_maintenance", "start_loan", "return_operation"):
+            return Response(
+                {"error": "Ação inválida (use 'start_maintenance', 'start_loan' ou 'return_operation')."},
+                status=http_status.HTTP_400_BAD_REQUEST,
+            )
+
+        asset_id = data.get("asset_id")
+        agent_id = str(data.get("agent_id") or "").strip()
+        ag: Optional[Agent] = None
+
+        if agent_id:
+            if not _has_perm_on_agent(request.user, agent_id):
+                return Response({"error": "Sem permissão neste agente."}, status=http_status.HTTP_403_FORBIDDEN)
+            ag = get_object_or_404(
+                Agent.objects.select_related("site__client").defer("services", "disks"),
+                agent_id=agent_id,
+            )
+            is_agentless = _is_agentless_inventory_agent(ag, None)
+            asset, _created = InventoryAsset.objects.get_or_create(
+                agent=ag,
+                defaults={
+                    "site": ag.site,
+                    "category": "estacao_sem_agente" if is_agentless else "ativo_monitorado",
+                    "name": ag.hostname,
+                    "source": "lan_discovery" if is_agentless else "agent_sync",
+                    "imported_by": request.user.username,
+                },
+            )
+        elif asset_id:
+            asset = get_object_or_404(
+                InventoryAsset.objects.select_related("site__client", "agent"),
+                pk=int(asset_id),
+            )
+            if not _has_perm_on_site(request.user, asset.site_id):
+                return Response({"error": "Sem permissão nesta unidade."}, status=http_status.HTTP_403_FORBIDDEN)
+            ag = asset.agent
+        else:
+            return Response(
+                {"error": "Informe asset_id ou agent_id do equipamento."},
+                status=http_status.HTTP_400_BAD_REQUEST,
+            )
+
+        now = djangotime.now()
+        now_iso = now.isoformat()
+        now_br = djangotime.localtime(now).strftime("%d/%m/%Y %H:%M")
+        today_iso = djangotime.localdate().isoformat()
+
+        ex = dict(asset.extra_data or {})
+        lc = dict(ex.get("lifecycle") or {})
+        hist = list(ex.get("lifecycle_history") or [])
+
+        if action == "start_maintenance":
+            vendor = str(data.get("vendor") or "").strip()[:180]
+            ticket = str(data.get("ticket") or "").strip()[:80]
+            reason = str(data.get("reason") or "").strip()[:300]
+            started_at = str(data.get("started_at") or today_iso).strip()[:10] or today_iso
+            expected_return = str(data.get("expected_return") or "").strip()[:10]
+
+            lc = {
+                "state": "manutencao",
+                "vendor": vendor,
+                "ticket": ticket,
+                "borrower": "",
+                "borrower_contact": "",
+                "reason": reason,
+                "started_at": started_at,
+                "expected_return": expected_return,
+                "updated_by": request.user.username,
+                "updated_at": now_iso,
+            }
+            asset.status = "manutencao"
+            hist.insert(
+                0,
+                {
+                    "at": now_iso,
+                    "label": now_br,
+                    "state": "manutencao",
+                    "action": "start_maintenance",
+                    "actor": request.user.username,
+                    "person_or_vendor": vendor or "Assistência Técnica",
+                    "ticket": ticket,
+                    "reason": reason or "Enviado para manutenção",
+                    "expected_return": expected_return,
+                },
+            )
+            audit_msg = (
+                f"{request.user.username} enviou '{asset.name}' para MANUTENÇÃO"
+                + (f" ({vendor})" if vendor else "")
+                + (f" [OS: {ticket}]" if ticket else "")
+            )
+
+        elif action == "start_loan":
+            borrower = str(data.get("borrower") or "").strip()[:180]
+            if not borrower:
+                return Response(
+                    {"error": "Informe o nome da pessoa para quem o equipamento está sendo emprestado."},
+                    status=http_status.HTTP_400_BAD_REQUEST,
+                )
+            borrower_contact = str(data.get("borrower_contact") or "").strip()[:180]
+            reason = str(data.get("reason") or "").strip()[:300]
+            started_at = str(data.get("started_at") or today_iso).strip()[:10] or today_iso
+            expected_return = str(data.get("expected_return") or "").strip()[:10]
+
+            lc = {
+                "state": "emprestado",
+                "vendor": "",
+                "ticket": "",
+                "borrower": borrower,
+                "borrower_contact": borrower_contact,
+                "reason": reason,
+                "started_at": started_at,
+                "expected_return": expected_return,
+                "updated_by": request.user.username,
+                "updated_at": now_iso,
+            }
+            asset.status = "emprestado"
+            hist.insert(
+                0,
+                {
+                    "at": now_iso,
+                    "label": now_br,
+                    "state": "emprestado",
+                    "action": "start_loan",
+                    "actor": request.user.username,
+                    "person_or_vendor": borrower,
+                    "ticket": borrower_contact,
+                    "reason": reason or "Empréstimo de equipamento",
+                    "expected_return": expected_return,
+                },
+            )
+            audit_msg = (
+                f"{request.user.username} emprestou '{asset.name}' para {borrower}"
+                + (f" (Prev. devolução: {expected_return})" if expected_return else "")
+            )
+
+        else:  # return_operation
+            prev_person = str(lc.get("borrower") or lc.get("vendor") or "").strip()
+            prev_state = str(lc.get("state") or asset.status or "").strip()
+            note = str(data.get("note") or data.get("reason") or "").strip()[:300]
+            lc = {
+                "state": "em_operacao",
+                "vendor": "",
+                "ticket": "",
+                "borrower": "",
+                "borrower_contact": "",
+                "reason": "",
+                "started_at": "",
+                "expected_return": "",
+                "updated_by": request.user.username,
+                "updated_at": now_iso,
+            }
+            asset.status = "ativo"
+            hist.insert(
+                0,
+                {
+                    "at": now_iso,
+                    "label": now_br,
+                    "state": "em_operacao",
+                    "action": "return_operation",
+                    "actor": request.user.username,
+                    "person_or_vendor": prev_person,
+                    "ticket": "",
+                    "reason": note
+                    or (
+                        "Retornou da manutenção para operação normal"
+                        if prev_state == "manutencao"
+                        else "Devolução de empréstimo registrada"
+                    ),
+                    "expected_return": "",
+                },
+            )
+            audit_msg = f"{request.user.username} registrou retorno à operação de '{asset.name}'" + (
+                f" (de {prev_person})" if prev_person else ""
+            )
+
+        ex["lifecycle"] = lc
+        ex["lifecycle_history"] = hist[:60]
+        asset.extra_data = ex
+        asset.imported_by = request.user.username
+        asset.save()
+
+        with suppress(Exception):
+            AuditLog.objects.create(
+                username=request.user.username,
+                agent=ag.hostname if ag else "",
+                agent_id=ag.agent_id if ag else "",
+                object_type=AuditObjType.AGENT,
+                action=AuditActionType.MODIFY,
+                message=audit_msg,
+                after_value={"action": action, "asset_id": asset.pk, "lifecycle": lc},
+            )
+
+        if ag is not None:
+            live_mon_qs = InventoryAsset.objects.filter(
+                category="monitor",
+                agent__isnull=True,
+                extra_data__linked_agent_id=ag.agent_id,
+            ).exclude(status="desconectado")
+            live_mons = [
+                {
+                    "asset_id": m.pk,
+                    "patrimonio": m.patrimonio or "",
+                    "manufacturer": m.manufacturer or "",
+                    "model": m.model_name or "",
+                    "serial_number": m.serial_number or "",
+                    "inches": (m.extra_data or {}).get("inches") or 0,
+                    "size_label": (m.extra_data or {}).get("size_label") or "",
+                    "connection": (m.extra_data or {}).get("connection") or "",
+                    "resolution": (m.extra_data or {}).get("resolution") or "",
+                    "year": (m.extra_data or {}).get("manufacture_year") or 0,
+                    "is_internal": bool((m.extra_data or {}).get("is_internal")),
+                    "screen_kind": m.asset_subtype or "Monitor Externo",
+                    "short_label": (m.name or "").split(" — ")[0],
+                }
+                for m in live_mon_qs
+            ]
+            item_data = _serialize_agent_inventory_row(ag, asset, live_monitors=live_mons if live_mons else None)
+        else:
+            agents_list = list(
+                Agent.objects.filter_by_role(request.user)
+                .select_related("site__client")
+                .defer("services", "disks")
+            )
+            lookup = _build_agent_match_lookup(agents_list)
+            item_data = _serialize_standalone_inventory_row(asset, lookup)
+
+        return Response(
+            {
+                "status": "ok",
+                "item": item_data,
+                "lifecycle": _compute_lifecycle_info(asset.category, asset.status or "ativo", ex),
+            }
+        )

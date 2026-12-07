@@ -245,6 +245,35 @@
             bordered
             class="text-center q-pa-xs cursor-pointer"
             :class="$q.dark.isActive ? 'bg-blue-grey-10' : 'bg-white'"
+            @click="quickFilterCategory('em_manutencao')"
+          >
+            <div class="text-caption" :class="$q.dark.isActive ? 'text-grey-4' : 'text-grey-7'" style="font-size: 11px">Em Manutenção</div>
+            <div class="text-h6 text-weight-bold text-deep-orange-5">{{ scopedSummary.em_manutencao }}</div>
+          </q-card>
+        </div>
+        <div class="col-6 col-sm-3 col-md">
+          <q-card
+            flat
+            bordered
+            class="text-center q-pa-xs cursor-pointer"
+            :class="$q.dark.isActive ? 'bg-blue-grey-10' : 'bg-white'"
+            @click="quickFilterCategory('emprestado')"
+          >
+            <div class="text-caption" :class="$q.dark.isActive ? 'text-grey-4' : 'text-grey-7'" style="font-size: 11px">Emprestados</div>
+            <div class="text-h6 text-weight-bold text-purple-4">
+              {{ scopedSummary.emprestados }}
+              <q-badge v-if="scopedSummary.atrasados > 0" color="negative" text-color="white" style="font-size: 9.5px; vertical-align: middle">
+                {{ scopedSummary.atrasados }} atras.
+              </q-badge>
+            </div>
+          </q-card>
+        </div>
+        <div class="col-6 col-sm-3 col-md">
+          <q-card
+            flat
+            bordered
+            class="text-center q-pa-xs cursor-pointer"
+            :class="$q.dark.isActive ? 'bg-blue-grey-10' : 'bg-white'"
             @click="quickFilterAgent('missing_patrimonio')"
           >
             <div class="text-caption" :class="$q.dark.isActive ? 'text-grey-4' : 'text-grey-7'" style="font-size: 11px">Com Nº Patrimônio</div>
@@ -420,8 +449,16 @@
 
         <template v-slot:body-cell-name="props">
           <q-td :props="props" style="max-width: 360px; white-space: normal">
-            <div class="text-weight-bold">
-              {{ props.row.name }}
+            <div class="text-weight-bold row items-center wrap" style="gap: 4px">
+              <span
+                class="cursor-pointer inv-name-link row items-center no-wrap"
+                style="gap: 4px"
+                @click="openSpecModal(props.row, 'view')"
+              >
+                <q-icon name="visibility" size="13px" style="color: #659B5E" />
+                <span>{{ props.row.name }}</span>
+                <q-tooltip>Clique para ver Especificações completas, Manutenção e Empréstimo</q-tooltip>
+              </span>
               <q-badge
                 v-if="props.row.category === 'monitor' && props.row.matched_agent_hostname"
                 color="indigo-7"
@@ -435,6 +472,39 @@
                 class="q-ml-xs"
               >
                 Já possui Agente ({{ props.row.matched_agent_hostname }})
+              </q-badge>
+            </div>
+            <!-- Active Maintenance / Loan highlight pill -->
+            <div
+              v-if="props.row.lifecycle?.state === 'emprestado'"
+              class="row items-center wrap q-mt-xs"
+              style="gap: 4px"
+            >
+              <q-badge color="purple-7" text-color="white" style="font-size: 10px; border-radius: 4px">
+                <q-icon name="handshake" size="11px" class="q-mr-xs" />
+                Emprestado p/ {{ props.row.lifecycle.borrower || "Pessoa não inf." }}
+              </q-badge>
+              <span v-if="props.row.lifecycle.expected_return_br" class="text-caption text-purple-3" style="font-size: 10px">
+                Prev: {{ props.row.lifecycle.expected_return_br }}
+              </span>
+              <q-badge v-if="props.row.lifecycle.is_overdue" color="negative" text-color="white" style="font-size: 9.5px">
+                ATRASADO (+{{ props.row.lifecycle.days_overdue }}d)
+              </q-badge>
+            </div>
+            <div
+              v-else-if="props.row.lifecycle?.state === 'manutencao'"
+              class="row items-center wrap q-mt-xs"
+              style="gap: 4px"
+            >
+              <q-badge color="deep-orange-7" text-color="white" style="font-size: 10px; border-radius: 4px">
+                <q-icon name="build" size="11px" class="q-mr-xs" />
+                Manutenção{{ props.row.lifecycle.vendor ? `: ${props.row.lifecycle.vendor}` : "" }}
+              </q-badge>
+              <span v-if="props.row.lifecycle.ticket" class="text-caption text-deep-orange-3" style="font-size: 10px">
+                OS {{ props.row.lifecycle.ticket }}
+              </span>
+              <q-badge v-if="props.row.lifecycle.is_overdue" color="negative" text-color="white" style="font-size: 9.5px">
+                ATRASADO (+{{ props.row.lifecycle.days_overdue }}d)
               </q-badge>
             </div>
             <div class="text-caption text-grey-5">
@@ -577,7 +647,7 @@
                 {{ sourceLabel(props.row.source) }}
               </q-badge>
               <div class="text-caption text-grey-5" v-if="!props.row.has_agent">
-                Status: {{ props.row.status || "ativo" }}
+                Status: {{ props.row.lifecycle?.state === "emprestado" ? "Emprestado" : props.row.lifecycle?.state === "manutencao" ? "Manutenção" : props.row.status || "ativo" }}
               </div>
             </template>
           </q-td>
@@ -585,6 +655,37 @@
 
         <template v-slot:body-cell-actions="props">
           <q-td :props="props" class="text-right no-wrap">
+            <!-- Quick Specs, Maintenance & Loan Actions -->
+            <q-btn
+              dense
+              flat
+              size="sm"
+              color="teal-4"
+              icon="visibility"
+              @click="openSpecModal(props.row, 'view')"
+            >
+              <q-tooltip>Ver Especificações Completas &amp; Ficha Técnica</q-tooltip>
+            </q-btn>
+            <q-btn
+              dense
+              flat
+              size="sm"
+              color="deep-orange-4"
+              icon="build"
+              @click="openSpecModal(props.row, 'maintenance')"
+            >
+              <q-tooltip>Enviar / Gerenciar Manutenção</q-tooltip>
+            </q-btn>
+            <q-btn
+              dense
+              flat
+              size="sm"
+              color="purple-4"
+              icon="handshake"
+              @click="openSpecModal(props.row, 'loan')"
+            >
+              <q-tooltip>Emprestar para Pessoa / Termo de Empréstimo</q-tooltip>
+            </q-btn>
             <!-- Quick Single-PC Monitor Scan -->
             <q-btn
               v-if="props.row.has_agent && props.row.agent_id && props.row.status === 'online'"
@@ -732,7 +833,8 @@
                 map-options
                 dense
                 outlined
-                label="Classificação (Ativo / Passivo) *"
+                label="Classificação (Ativo / Passivo / Controle) *"
+                @update:model-value="onFormCategoryChange"
               />
             </div>
             <div class="col-12 col-sm-6">
@@ -858,6 +960,73 @@
                 outlined
                 label="Responsável / Ponto Focal"
               />
+            </div>
+            <div class="col-12 col-sm-6" v-else>
+              <q-select
+                v-model="form.status"
+                :options="statusSelectOptions"
+                emit-value
+                map-options
+                dense
+                outlined
+                label="Situação Operacional (Normal / Manutenção / Emprestado)"
+              />
+            </div>
+          </div>
+
+          <!-- Dedicated Maintenance Fields when Category or Status is Manutenção -->
+          <div
+            v-if="form.category === 'em_manutencao' || form.status === 'manutencao'"
+            class="q-pa-sm"
+            style="border-radius: 8px; background: rgba(234, 88, 12, 0.12); border: 1px solid rgba(249, 115, 22, 0.45)"
+          >
+            <div class="text-caption text-weight-bold text-deep-orange-4 q-mb-xs">
+              🔧 Controle de Manutenção / Assistência Técnica
+            </div>
+            <div class="row q-col-gutter-xs">
+              <div class="col-12 col-sm-6">
+                <q-input v-model="form.lifecycle_vendor" dense outlined label="Assistência Técnica / Técnico" placeholder="Ex: Dell Garantia / InfoTech" />
+              </div>
+              <div class="col-12 col-sm-6">
+                <q-input v-model="form.lifecycle_ticket" dense outlined label="Nº da OS / Chamado" placeholder="Ex: OS-2026-0412" />
+              </div>
+              <div class="col-12 col-sm-4">
+                <q-input v-model="form.lifecycle_started_at" type="date" dense outlined label="Data de Envio" />
+              </div>
+              <div class="col-12 col-sm-4">
+                <q-input v-model="form.lifecycle_expected_return" type="date" dense outlined label="Previsão de Retorno" />
+              </div>
+              <div class="col-12 col-sm-4">
+                <q-input v-model="form.lifecycle_reason" dense outlined label="Defeito / Motivo" placeholder="Ex: Não liga / Troca de tela" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Dedicated Loan Fields when Category or Status is Emprestado -->
+          <div
+            v-if="form.category === 'emprestado' || form.status === 'emprestado'"
+            class="q-pa-sm"
+            style="border-radius: 8px; background: rgba(147, 51, 234, 0.12); border: 1px solid rgba(168, 85, 247, 0.45)"
+          >
+            <div class="text-caption text-weight-bold text-purple-4 q-mb-xs">
+              🤝 Controle de Empréstimo — Pessoa Responsável pela Retirada
+            </div>
+            <div class="row q-col-gutter-xs">
+              <div class="col-12 col-sm-6">
+                <q-input v-model="form.lifecycle_borrower" dense outlined label="Emprestado para (Nome da Pessoa) *" placeholder="Ex: Dra. Mariana Silva / João Pedro" />
+              </div>
+              <div class="col-12 col-sm-6">
+                <q-input v-model="form.lifecycle_borrower_contact" dense outlined label="Setor / Telefone / Documento" placeholder="Ex: Enfermagem • (62) 99999-0000" />
+              </div>
+              <div class="col-12 col-sm-4">
+                <q-input v-model="form.lifecycle_started_at" type="date" dense outlined label="Data do Empréstimo" />
+              </div>
+              <div class="col-12 col-sm-4">
+                <q-input v-model="form.lifecycle_expected_return" type="date" dense outlined label="Previsão de Devolução" />
+              </div>
+              <div class="col-12 col-sm-4">
+                <q-input v-model="form.lifecycle_reason" dense outlined label="Motivo / Local de Uso" placeholder="Ex: Plantão externo / Evento" />
+              </div>
             </div>
           </div>
 
@@ -1259,6 +1428,14 @@
         </q-card-section>
       </q-card>
     </q-dialog>
+
+    <!-- Sub-Dialog 5: Especificações Completas, Manutenção & Empréstimo -->
+    <EquipmentSpecModal
+      v-model="showSpecModal"
+      :item="specModalRow"
+      :initial-action="specInitialAction"
+      @updated="loadInventory"
+    />
   </q-card>
 </template>
 
@@ -1266,6 +1443,7 @@
 import { ref, computed, onMounted } from "vue";
 import { copyToClipboard, useQuasar } from "quasar";
 import QRCode from "qrcode";
+import EquipmentSpecModal from "@/components/modals/agents/EquipmentSpecModal.vue";
 import {
   fetchInventoryAssets,
   saveInventoryAsset,
@@ -1319,6 +1497,9 @@ const summary = ref<InventorySummaryCounts>({
   estacoes_sem_agente: 0,
   equipamentos_medicos: 0,
   impressoras_perifericos: 0,
+  em_manutencao: 0,
+  emprestados: 0,
+  atrasados: 0,
   with_patrimonio: 0,
   without_patrimonio: 0,
   matched_with_agent: 0,
@@ -1327,8 +1508,13 @@ const summary = ref<InventorySummaryCounts>({
 const filterClient = ref("Todos");
 const filterSite = ref("Todos");
 const filterCategory = ref("all");
-const filterMode = ref<"all" | "agent_only" | "agentless_only" | "missing_patrimonio">("all");
+const filterMode = ref<
+  "all" | "agent_only" | "agentless_only" | "missing_patrimonio" | "in_maintenance" | "loaned" | "overdue_lifecycle"
+>("all");
 const search = ref("");
+const showSpecModal = ref(false);
+const specModalRow = ref<InventoryAssetRow | null>(null);
+const specInitialAction = ref<"view" | "maintenance" | "loan">("view");
 const tablePagination = ref({
   sortBy: "name",
   descending: false,
@@ -1357,6 +1543,13 @@ const form = ref<{
   imei: string;
   phone_number: string;
   unit_wifi_ssids: string;
+  lifecycle_vendor: string;
+  lifecycle_ticket: string;
+  lifecycle_borrower: string;
+  lifecycle_borrower_contact: string;
+  lifecycle_reason: string;
+  lifecycle_started_at: string;
+  lifecycle_expected_return: string;
 }>({
   asset_id: null,
   agent_id: null,
@@ -1377,6 +1570,13 @@ const form = ref<{
   imei: "",
   phone_number: "",
   unit_wifi_ssids: "",
+  lifecycle_vendor: "",
+  lifecycle_ticket: "",
+  lifecycle_borrower: "",
+  lifecycle_borrower_contact: "",
+  lifecycle_reason: "",
+  lifecycle_started_at: "",
+  lifecycle_expected_return: "",
 });
 
 const showMobileEnrollDialog = ref(false);
@@ -1451,6 +1651,8 @@ const categoryFilterOptions = [
   { label: "Ativo Monitorado (Com Agente)", value: "ativo_monitorado" },
   { label: "Monitor / Tela", value: "monitor" },
   { label: "Celular / Tablet Corporativo", value: "celular_mobile" },
+  { label: "Equipamento em Manutenção", value: "em_manutencao" },
+  { label: "Equipamento Emprestado", value: "emprestado" },
   { label: "Ativo de Rede (Switch/Roteador/AP/Firewall)", value: "ativo_rede" },
   { label: "Passivo de Rede (Rack/Patch Panel/Cabo/Tomada)", value: "passivo_rede" },
   { label: "Computador / Servidor (Sem Agente)", value: "estacao_sem_agente" },
@@ -1467,6 +1669,9 @@ const importCategoryOptions = [
 
 const modeFilterOptions = [
   { label: "Todos os Itens", value: "all" },
+  { label: "Somente Em Manutenção", value: "in_maintenance" },
+  { label: "Somente Emprestados", value: "loaned" },
+  { label: "Atrasados (Manut. / Emprést.)", value: "overdue_lifecycle" },
   { label: "Somente Sem Agente", value: "agentless_only" },
   { label: "Somente Com Agente", value: "agent_only" },
   { label: "Sem Nº de Patrimônio", value: "missing_patrimonio" },
@@ -1474,13 +1679,16 @@ const modeFilterOptions = [
 
 const statusSelectOptions = [
   { label: "Ativo / Em Operação", value: "ativo" },
-  { label: "Em Manutenção", value: "manutencao" },
+  { label: "Em Manutenção (Assistência)", value: "manutencao" },
+  { label: "Emprestado (Com Pessoa)", value: "emprestado" },
   { label: "Reserva / Estoque", value: "reserva" },
   { label: "Desconectado", value: "desconectado" },
   { label: "Inativo / Baixado", value: "inativo" },
 ];
 
 const quickPresets = [
+  { label: "Em Manutenção", category: "em_manutencao" as InventoryCategory, subtype: "Equipamento em Manutenção" },
+  { label: "Emprestado", category: "emprestado" as InventoryCategory, subtype: "Equipamento Emprestado" },
   { label: "Monitor Externo", category: "monitor" as InventoryCategory, subtype: "Monitor Externo" },
   { label: "Celular Corporativo", category: "celular_mobile" as InventoryCategory, subtype: "Smartphone Corporativo" },
   { label: "Tablet Corporativo", category: "celular_mobile" as InventoryCategory, subtype: "Tablet Corporativo" },
@@ -1496,6 +1704,19 @@ const quickPresets = [
 ];
 
 const subtypePresetOptions = computed(() => {
+  if (form.value.category === "em_manutencao" || form.value.category === "emprestado") {
+    return [
+      "Notebook",
+      "Desktop / Estação",
+      "Monitor / Tela",
+      "Celular / Tablet",
+      "Impressora / Scanner",
+      "Equipamento Médico",
+      "Projetor / TV",
+      "Switch / Roteador",
+      "Periférico / Acessório",
+    ];
+  }
   if (form.value.category === "monitor") {
     return [
       "Monitor Externo",
@@ -1676,6 +1897,9 @@ const scopedSummary = computed<InventorySummaryCounts>(() => {
     estacoes_sem_agente: list.filter((r) => r.category === "estacao_sem_agente").length,
     equipamentos_medicos: list.filter((r) => r.category === "equipamento_medico").length,
     impressoras_perifericos: list.filter((r) => r.category === "impressora_periferico").length,
+    em_manutencao: list.filter((r) => r.lifecycle?.state === "manutencao").length,
+    emprestados: list.filter((r) => r.lifecycle?.state === "emprestado").length,
+    atrasados: list.filter((r) => Boolean(r.lifecycle?.is_overdue)).length,
     with_patrimonio: withPat,
     without_patrimonio: list.length - withPat,
     matched_with_agent: list.filter((r) => !r.has_agent && Boolean(r.matched_agent_id)).length,
@@ -1748,10 +1972,19 @@ const detectedDelimiterLabel = computed(() => {
 const filteredRows = computed(() => {
   const q = search.value.trim().toLowerCase();
   return unitScopedItems.value.filter((r) => {
-    if (filterCategory.value !== "all" && r.category !== filterCategory.value) return false;
+    if (filterCategory.value === "em_manutencao") {
+      if (r.lifecycle?.state !== "manutencao") return false;
+    } else if (filterCategory.value === "emprestado") {
+      if (r.lifecycle?.state !== "emprestado") return false;
+    } else if (filterCategory.value !== "all" && r.category !== filterCategory.value) {
+      return false;
+    }
     if (filterMode.value === "agent_only" && !r.has_agent) return false;
     if (filterMode.value === "agentless_only" && r.has_agent) return false;
     if (filterMode.value === "missing_patrimonio" && (r.patrimonio || "").trim()) return false;
+    if (filterMode.value === "in_maintenance" && r.lifecycle?.state !== "manutencao") return false;
+    if (filterMode.value === "loaned" && r.lifecycle?.state !== "emprestado") return false;
+    if (filterMode.value === "overdue_lifecycle" && !r.lifecycle?.is_overdue) return false;
     if (q) {
       const hay = [
         r.patrimonio,
@@ -1766,6 +1999,11 @@ const filteredRows = computed(() => {
         r.asset_subtype,
         r.client_name,
         r.site_name,
+        r.lifecycle?.borrower,
+        r.lifecycle?.borrower_contact,
+        r.lifecycle?.vendor,
+        r.lifecycle?.ticket,
+        r.lifecycle?.reason,
         r.notes,
       ]
         .filter(Boolean)
@@ -1785,6 +2023,10 @@ function categoryBadgeColor(cat: string): string {
       return "indigo-7";
     case "celular_mobile":
       return "pink-7";
+    case "em_manutencao":
+      return "deep-orange-7";
+    case "emprestado":
+      return "purple-7";
     case "ativo_rede":
       return "teal-7";
     case "passivo_rede":
@@ -1806,6 +2048,10 @@ function shortCategoryLabel(cat: string): string {
       return "Monitor / Tela";
     case "celular_mobile":
       return "Celular / Mobile";
+    case "em_manutencao":
+      return "Em Manutenção";
+    case "emprestado":
+      return "Emprestado";
     case "ativo_rede":
       return "Ativo de Rede";
     case "passivo_rede":
@@ -1845,9 +2091,26 @@ function quickFilterAgent(mode: "agent_only" | "agentless_only" | "missing_patri
   filterMode.value = filterMode.value === mode ? "all" : mode;
 }
 
+function openSpecModal(row: InventoryAssetRow, action: "view" | "maintenance" | "loan" = "view") {
+  specModalRow.value = row;
+  specInitialAction.value = action;
+  showSpecModal.value = true;
+}
+
+function onFormCategoryChange(cat: InventoryCategory) {
+  if (cat === "em_manutencao") {
+    form.value.status = "manutencao";
+    if (!form.value.lifecycle_started_at) form.value.lifecycle_started_at = new Date().toISOString().slice(0, 10);
+  } else if (cat === "emprestado") {
+    form.value.status = "emprestado";
+    if (!form.value.lifecycle_started_at) form.value.lifecycle_started_at = new Date().toISOString().slice(0, 10);
+  }
+}
+
 function applyQuickPreset(preset: { label: string; category: InventoryCategory; subtype: string }) {
   form.value.category = preset.category;
   form.value.asset_subtype = preset.subtype;
+  onFormCategoryChange(preset.category);
 }
 
 function defaultSiteId(): number | null {
@@ -1884,12 +2147,20 @@ function openCreateManual() {
     imei: "",
     phone_number: "",
     unit_wifi_ssids: "",
+    lifecycle_vendor: "",
+    lifecycle_ticket: "",
+    lifecycle_borrower: "",
+    lifecycle_borrower_contact: "",
+    lifecycle_reason: "",
+    lifecycle_started_at: new Date().toISOString().slice(0, 10),
+    lifecycle_expected_return: "",
   };
   showFormDialog.value = true;
 }
 
 function openEditRow(row: InventoryAssetRow) {
   const ex = (row.extra_data || {}) as Record<string, unknown>;
+  const lc = row.lifecycle;
   const ssids = Array.isArray(ex.unit_wifi_ssids) ? (ex.unit_wifi_ssids as string[]).join(", ") : "";
   form.value = {
     asset_id: row.asset_id,
@@ -1906,11 +2177,18 @@ function openEditRow(row: InventoryAssetRow) {
     serial_number: row.serial_number || "",
     sector_location: row.sector_location || "",
     responsible: row.responsible || "",
-    status: row.status || "ativo",
+    status: row.operational_status || (lc?.state === "manutencao" ? "manutencao" : lc?.state === "emprestado" ? "emprestado" : row.has_agent ? "ativo" : row.status || "ativo"),
     notes: row.notes || "",
     imei: String(ex.imei || row.mobile_presence?.imei || ""),
     phone_number: String(ex.phone_number || row.mobile_presence?.phone_number || ""),
     unit_wifi_ssids: ssids,
+    lifecycle_vendor: lc?.vendor || "",
+    lifecycle_ticket: lc?.ticket || "",
+    lifecycle_borrower: lc?.borrower || "",
+    lifecycle_borrower_contact: lc?.borrower_contact || "",
+    lifecycle_reason: lc?.reason || "",
+    lifecycle_started_at: lc?.started_at || "",
+    lifecycle_expected_return: lc?.expected_return || "",
   };
   showFormDialog.value = true;
 }
@@ -2115,8 +2393,15 @@ async function submitForm() {
     }
   }
 
+  if ((form.value.category === "emprestado" || form.value.status === "emprestado") && !form.value.lifecycle_borrower.trim()) {
+    notifyError("Informe o nome da pessoa para quem o equipamento foi emprestado.");
+    return;
+  }
+
   savingForm.value = true;
   try {
+    const isMaint = form.value.category === "em_manutencao" || form.value.status === "manutencao";
+    const isLoan = form.value.category === "emprestado" || form.value.status === "emprestado";
     await saveInventoryAsset({
       asset_id: form.value.asset_id,
       agent_id: form.value.agent_id,
@@ -2137,6 +2422,13 @@ async function submitForm() {
       imei: form.value.category === "celular_mobile" ? form.value.imei : undefined,
       phone_number: form.value.category === "celular_mobile" ? form.value.phone_number : undefined,
       unit_wifi_ssids: form.value.category === "celular_mobile" ? form.value.unit_wifi_ssids : undefined,
+      lifecycle_vendor: isMaint ? form.value.lifecycle_vendor : undefined,
+      lifecycle_ticket: isMaint ? form.value.lifecycle_ticket : undefined,
+      lifecycle_borrower: isLoan ? form.value.lifecycle_borrower : undefined,
+      lifecycle_borrower_contact: isLoan ? form.value.lifecycle_borrower_contact : undefined,
+      lifecycle_reason: isMaint || isLoan ? form.value.lifecycle_reason : undefined,
+      lifecycle_started_at: isMaint || isLoan ? form.value.lifecycle_started_at : undefined,
+      lifecycle_expected_return: isMaint || isLoan ? form.value.lifecycle_expected_return : undefined,
     });
     notifySuccess("Registro salvo no inventário com sucesso!");
     showFormDialog.value = false;
@@ -2398,11 +2690,19 @@ function exportCsv() {
     "N Serie",
     "Monitoramento / Presenca",
     "Telas Conectadas / Detalhes",
+    "Situacao Controle",
+    "Emprestado Para / Assistencia",
+    "Contato / OS",
+    "Previsao Retorno",
+    "Atrasado",
     "Status",
     "Origem",
   ];
   const lines = [headers.map(esc).join(";")];
   for (const r of rows) {
+    const lc = r.lifecycle;
+    const lcTarget = lc?.state === "emprestado" ? lc.borrower : lc?.state === "manutencao" ? lc.vendor : "";
+    const lcRef = lc?.state === "emprestado" ? lc.borrower_contact : lc?.state === "manutencao" ? lc.ticket : "";
     const monSummary =
       r.has_agent && r.monitors && r.monitors.length > 0
         ? `${r.monitors.length} tela(s): ${r.monitors.map((m) => m.short_label).join(" | ")}`
@@ -2437,6 +2737,11 @@ function exportCsv() {
         r.serial_number && r.serial_number !== r.mac_address ? r.serial_number : "-",
         monStatus,
         monSummary,
+        lc?.state_label || "Em Operacao",
+        lcTarget || "-",
+        lcRef || "-",
+        lc?.expected_return_br || "-",
+        lc?.is_overdue ? `SIM (+${lc.days_overdue}d)` : "Nao",
         r.status || "ativo",
         sourceLabel(r.source),
       ]
@@ -2475,10 +2780,10 @@ function printReport() {
   const exportedWithAgent = rows.filter((r) => r.has_agent).length;
   const exportedMonitors = rows.filter((r) => r.category === "monitor").length;
   const exportedMobiles = rows.filter((r) => r.category === "celular_mobile").length;
+  const exportedMaint = rows.filter((r) => r.lifecycle?.state === "manutencao").length;
+  const exportedLoaned = rows.filter((r) => r.lifecycle?.state === "emprestado").length;
   const exportedMed = rows.filter((r) => r.category === "equipamento_medico").length;
   const exportedNetAct = rows.filter((r) => r.category === "ativo_rede").length;
-  const exportedNetPas = rows.filter((r) => r.category === "passivo_rede").length;
-  const exportedPrint = rows.filter((r) => r.category === "impressora_periferico").length;
   const exportedWithPat = rows.filter((r) => Boolean((r.patrimonio || "").trim())).length;
 
   const catFilterLabel =
@@ -2488,6 +2793,13 @@ function printReport() {
 
   const rowsHtml = rows
     .map((r) => {
+      const lc = r.lifecycle;
+      const lcHtml =
+        lc?.state === "emprestado"
+          ? `<span style="background:#7c3aed;color:#fff;padding:1px 4px;border-radius:3px;font-size:8.5px;font-weight:700">EMPRESTADO</span> <b>${escHtml(lc.borrower || "-")}</b>${lc.expected_return_br ? `<br><small>Prev: ${escHtml(lc.expected_return_br)}</small>` : ""}${lc.is_overdue ? ' <span style="background:#dc2626;color:#fff;padding:1px 4px;border-radius:3px;font-size:8px;font-weight:700">ATRASADO</span>' : ""}`
+          : lc?.state === "manutencao"
+            ? `<span style="background:#ea580c;color:#fff;padding:1px 4px;border-radius:3px;font-size:8.5px;font-weight:700">MANUTENÇÃO</span> <b>${escHtml(lc.vendor || "Assistência")}</b>${lc.ticket ? ` (OS ${escHtml(lc.ticket)})` : ""}${lc.expected_return_br ? `<br><small>Prev: ${escHtml(lc.expected_return_br)}</small>` : ""}${lc.is_overdue ? ' <span style="background:#dc2626;color:#fff;padding:1px 4px;border-radius:3px;font-size:8px;font-weight:700">ATRASADO</span>' : ""}`
+            : "";
       const extraNote =
         r.has_agent && r.monitors && r.monitors.length > 0
           ? `${r.monitors.length} tela(s): ${r.monitors.map((m) => m.short_label).join(", ")}`
@@ -2496,43 +2808,44 @@ function printReport() {
             : r.category === "monitor" && r.matched_agent_hostname
               ? `PC: ${r.matched_agent_hostname} • ${r.operating_system || ""}`
               : extractRowFunction(r) || "-";
+      const combinedDetails = [lcHtml, escHtml(extraNote)].filter(Boolean).join("<br>");
       return `<tr>
         <td style="white-space:nowrap">${escHtml(r.patrimonio || "-")}</td>
         <td><b>${escHtml(r.name)}</b><br><small style="color:#555">${escHtml(r.asset_subtype || "-")}</small></td>
         <td style="white-space:nowrap">${escHtml(shortCategoryLabel(r.category))}</td>
         <td><b>${escHtml(r.client_name)}</b><br><small>${escHtml(r.site_name)}</small></td>
-        <td>${escHtml(r.sector_location || "-")}</td>
+        <td>${escHtml(r.sector_location || "-")}${r.responsible ? `<br><small style="color:#555">Resp: ${escHtml(r.responsible)}</small>` : ""}</td>
         <td style="white-space:nowrap">${escHtml(r.ip_address || "-")}<br><small style="color:#555">${escHtml(r.mac_address || "")}</small></td>
         <td>${escHtml(formatHardwareLabel(r.manufacturer, r.model_name))}${r.serial_number && r.serial_number !== r.mac_address ? `<br><small style="color:#555">S/N: ${escHtml(r.serial_number)}</small>` : ""}</td>
-        <td>${escHtml(extraNote)}</td>
+        <td>${combinedDetails}</td>
         <td style="white-space:nowrap">${escHtml(r.has_agent ? "Com Agente" : sourceLabel(r.source))}</td>
       </tr>`;
     })
     .join("");
 
-  w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Inventário ${escHtml(activeScopeBadge.value)} - Tactical RMM</title>
+  w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Inventário ${escHtml(activeScopeBadge.value)} - Suporte CRD</title>
     <style>
       @page { size: landscape; margin: 10mm; }
-      body { font-family: "Segoe UI", Arial, sans-serif; margin: 16px; color: #111827; }
-      .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f4c5c; padding-bottom: 8px; margin-bottom: 12px; }
-      h1 { font-size: 17px; margin: 0 0 4px 0; color: #0f4c5c; }
-      .meta { font-size: 11px; color: #4b5563; line-height: 1.5; }
-      .scope-pill { display: inline-block; background: #0f4c5c; color: #fff; font-weight: bold; font-size: 11px; padding: 4px 10px; border-radius: 4px; }
-      .kpis { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; margin-bottom: 12px; }
-      .kpi { border: 1px solid #d1d5db; border-radius: 4px; padding: 6px 4px; text-align: center; background: #f8fafc; }
-      .kpi-lbl { font-size: 9px; color: #4b5563; text-transform: uppercase; font-weight: 600; }
-      .kpi-val { font-size: 15px; font-weight: 700; color: #0f172a; margin-top: 2px; }
-      table { width: 100%; border-collapse: collapse; font-size: 10px; }
+      body { font-family: "Segoe UI", Arial, sans-serif; margin: 16px; color: #090C0B; }
+      .header { display: flex; justify-content: space-between; align-items: flex-start; background: linear-gradient(135deg, #1E332F 0%, #283F3B 100%); color: #fff; padding: 12px 16px; border-radius: 8px; border-bottom: 4px solid #659B5E; margin-bottom: 12px; }
+      h1 { font-size: 16px; margin: 0 0 4px 0; color: #fff; }
+      .meta { font-size: 10.5px; color: #99DDC8; line-height: 1.5; }
+      .scope-pill { display: inline-block; background: #659B5E; color: #fff; font-weight: bold; font-size: 11px; padding: 4px 10px; border-radius: 5px; }
+      .kpis { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; margin-bottom: 10px; }
+      .kpi { border: 1px solid #cbd5e1; border-radius: 5px; padding: 6px 4px; text-align: center; background: #f8fafc; }
+      .kpi-lbl { font-size: 8.5px; color: #475569; text-transform: uppercase; font-weight: 700; }
+      .kpi-val { font-size: 14px; font-weight: 800; color: #1E332F; margin-top: 2px; }
+      table { width: 100%; border-collapse: collapse; font-size: 9.5px; }
       thead { display: table-header-group; }
       tr { page-break-inside: avoid; }
       th, td { border: 1px solid #cbd5e1; padding: 4px 6px; text-align: left; vertical-align: top; }
-      th { background: #0f4c5c; color: #fff; font-weight: 600; }
+      th { background: #283F3B; color: #fff; font-weight: 600; }
       tr:nth-child(even) { background: #f8fafc; }
       @media print { body { margin: 0; } }
     </style></head><body>
     <div class="header">
       <div>
-        <h1>Relatório Consolidado de Inventário, Patrimônio e Ativos de Rede</h1>
+        <h1>Suporte CRD — Relatório Consolidado de Inventário, Manutenção &amp; Empréstimos</h1>
         <div class="meta">
           <strong>Escopo / Unidade:</strong> ${escHtml(activeScopeBadge.value)} &bull;
           <strong>Classificação:</strong> ${escHtml(catFilterLabel)} &bull;
@@ -2548,16 +2861,16 @@ function printReport() {
       <div class="kpi"><div class="kpi-lbl">Com Agente</div><div class="kpi-val">${exportedWithAgent}</div></div>
       <div class="kpi"><div class="kpi-lbl">Monitores</div><div class="kpi-val">${exportedMonitors}</div></div>
       <div class="kpi"><div class="kpi-lbl">Celulares</div><div class="kpi-val">${exportedMobiles}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Manutenção</div><div class="kpi-val" style="color:#ea580c">${exportedMaint}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Emprestados</div><div class="kpi-val" style="color:#7c3aed">${exportedLoaned}</div></div>
       <div class="kpi"><div class="kpi-lbl">Equip. Médicos</div><div class="kpi-val">${exportedMed}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Ativos de Rede</div><div class="kpi-val">${exportedNetAct}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Passivos Rede</div><div class="kpi-val">${exportedNetPas}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Impr. / CFTV</div><div class="kpi-val">${exportedPrint}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Ativos Rede</div><div class="kpi-val">${exportedNetAct}</div></div>
     </div>
-    <div class="meta" style="margin-bottom: 8px;">
+    <div style="margin-bottom: 8px; font-size: 11px; color: #334155;">
       <strong>Patrimônio preenchido:</strong> ${exportedWithPat} de ${rows.length} (${rows.length - exportedWithPat} pendente(s) de tombamento)
     </div>
     <table><thead><tr>
-      <th>Patrimônio</th><th>Equipamento / Subtipo</th><th>Classificação</th><th>Empresa / Unidade</th><th>Setor / Local</th><th>IP / MAC</th><th>Marca / Modelo</th><th>Função Exata</th><th>Origem</th>
+      <th>Patrimônio</th><th>Equipamento / Subtipo</th><th>Classificação</th><th>Empresa / Unidade</th><th>Setor / Responsável</th><th>IP / MAC</th><th>Marca / Modelo</th><th>Controle / Telas / Detalhes</th><th>Origem</th>
     </tr></thead><tbody>${rowsHtml}</tbody></table>
     <script>window.onload = () => window.print();<\/script>
   </body></html>`);
@@ -2614,4 +2927,8 @@ onMounted(() => {
     position: sticky
     top: 0
     z-index: 2
+
+.inv-name-link:hover
+  text-decoration: underline
+  color: #99DDC8
 </style>

@@ -1301,7 +1301,58 @@ export type InventoryCategory =
   | "passivo_rede"
   | "estacao_sem_agente"
   | "equipamento_medico"
-  | "impressora_periferico";
+  | "impressora_periferico"
+  | "em_manutencao"
+  | "emprestado";
+
+export interface EquipmentLifecycleEvent {
+  at: string;
+  label: string;
+  state: "em_operacao" | "manutencao" | "emprestado" | string;
+  action: "start_maintenance" | "start_loan" | "return_operation" | string;
+  actor: string;
+  person_or_vendor: string;
+  ticket: string;
+  reason: string;
+  expected_return: string;
+}
+
+export interface EquipmentLifecycleInfo {
+  state: "em_operacao" | "manutencao" | "emprestado";
+  state_label: string;
+  vendor: string;
+  ticket: string;
+  borrower: string;
+  borrower_contact: string;
+  reason: string;
+  started_at: string;
+  started_at_br: string;
+  expected_return: string;
+  expected_return_br: string;
+  days_elapsed: number | null;
+  is_overdue: boolean;
+  days_overdue: number;
+  summary_label: string;
+  updated_by: string;
+  updated_at: string;
+  history: EquipmentLifecycleEvent[];
+}
+
+export interface EquipmentHardwareSpecs {
+  cpu_model: string[];
+  total_ram_gb: number;
+  graphics: string;
+  physical_disks: string[];
+  plat: string;
+  goarch: string;
+  version: string;
+  boot_time: number | null;
+  last_seen: string;
+  needs_reboot: boolean;
+  maintenance_mode: boolean;
+  monitoring_type: string;
+  description: string;
+}
 
 export interface MonitorDisplayInfo {
   asset_id?: number | null;
@@ -1390,6 +1441,9 @@ export interface InventoryAssetRow {
   sector_location: string;
   responsible: string;
   status: string;
+  operational_status?: string;
+  lifecycle?: EquipmentLifecycleInfo;
+  hardware_specs?: EquipmentHardwareSpecs | null;
   source: string;
   notes: string;
   monitors?: MonitorDisplayInfo[];
@@ -1417,6 +1471,9 @@ export interface InventorySummaryCounts {
   estacoes_sem_agente: number;
   equipamentos_medicos: number;
   impressoras_perifericos: number;
+  em_manutencao: number;
+  emprestados: number;
+  atrasados: number;
   with_patrimonio: number;
   without_patrimonio: number;
   matched_with_agent: number;
@@ -1483,8 +1540,32 @@ export async function saveInventoryAsset(payload: {
   phone_number?: string;
   unit_wifi_ssids?: string | string[];
   timeout_minutes?: number;
+  lifecycle_vendor?: string;
+  lifecycle_ticket?: string;
+  lifecycle_borrower?: string;
+  lifecycle_borrower_contact?: string;
+  lifecycle_reason?: string;
+  lifecycle_started_at?: string;
+  lifecycle_expected_return?: string;
 }): Promise<{ status: string; item: InventoryAssetRow }> {
   const { data } = await axios.post("/agents/inventory-assets/", payload, adRequestConfig);
+  return data;
+}
+
+export async function updateEquipmentLifecycle(payload: {
+  asset_id?: number | null;
+  agent_id?: string | null;
+  action: "start_maintenance" | "start_loan" | "return_operation";
+  vendor?: string;
+  ticket?: string;
+  borrower?: string;
+  borrower_contact?: string;
+  reason?: string;
+  started_at?: string;
+  expected_return?: string;
+  note?: string;
+}): Promise<{ status: string; item: InventoryAssetRow; lifecycle: EquipmentLifecycleInfo }> {
+  const { data } = await axios.post("/agents/inventory-assets/lifecycle/", payload, adRequestConfig);
   return data;
 }
 
