@@ -478,29 +478,134 @@
                 <div class="row items-center" style="gap: 6px">
                   <q-icon name="monitor" color="indigo-4" size="18px" />
                   <span class="text-subtitle2 text-weight-bold">
-                    {{ currentItem.category === "monitor" ? "Detalhes EDID do Monitor / Tela" : `Monitores / Telas Conectadas (${connectedMonitors.length})` }}
+                    {{ currentItem.category === "monitor" ? "Especificações Completas do Monitor (EDID) &amp; Computador Conectado" : `Monitores / Telas Conectadas (${connectedMonitors.length})` }}
                   </span>
                 </div>
+                <q-badge
+                  v-if="currentItem.category === 'monitor'"
+                  :color="extraDataObj.is_internal ? 'blue-grey-7' : extraDataObj.is_tv ? 'amber-9' : 'indigo-7'"
+                  text-color="white"
+                >
+                  {{ currentItem.asset_subtype || (extraDataObj.is_internal ? "Tela Integrada (Notebook)" : "Monitor Externo") }}
+                </q-badge>
               </q-card-section>
-              <q-card-section class="q-pa-sm">
+              <q-card-section class="q-pa-sm q-gutter-y-sm">
                 <template v-if="currentItem.category === 'monitor'">
+                  <!-- Highlighted Linked Computer Box -->
+                  <div
+                    class="q-pa-sm"
+                    style="border-radius: 8px; background: rgba(101, 155, 94, 0.12); border: 1px solid rgba(101, 155, 94, 0.4)"
+                  >
+                    <div class="row items-center justify-between q-mb-xs">
+                      <div class="row items-center" style="gap: 6px">
+                        <q-icon name="computer" style="color: #659B5E" size="18px" />
+                        <span class="text-caption text-weight-bold text-uppercase" style="color: #99DDC8">
+                          Computador Onde Este Monitor Está Conectado
+                        </span>
+                      </div>
+                      <q-badge
+                        v-if="linkedPcInfo?.status"
+                        :color="linkedPcInfo.status === 'online' ? 'positive' : linkedPcInfo.status === 'overdue' ? 'deep-orange' : 'warning'"
+                        :text-color="linkedPcInfo.status === 'offline' ? 'black' : 'white'"
+                      >
+                        PC {{ linkedPcInfo.status === "online" ? "Online" : linkedPcInfo.status === "overdue" ? "Vencido" : "Offline" }}
+                      </q-badge>
+                    </div>
+                    <div class="row q-col-gutter-xs">
+                      <div class="col-6 col-sm-4">
+                        <div class="trmm-spec-field">
+                          <span class="trmm-spec-lbl">Máquina / Hostname</span>
+                          <span class="trmm-spec-val text-teal-3">{{ linkedPcInfo?.hostname || "—" }}</span>
+                        </div>
+                      </div>
+                      <div class="col-6 col-sm-4">
+                        <div class="trmm-spec-field">
+                          <span class="trmm-spec-lbl">IP do Computador</span>
+                          <span class="trmm-spec-val">{{ linkedPcInfo?.ip || "—" }}</span>
+                        </div>
+                      </div>
+                      <div class="col-6 col-sm-4">
+                        <div class="trmm-spec-field">
+                          <span class="trmm-spec-lbl">Posição da Tela</span>
+                          <span class="trmm-spec-val">
+                            Tela {{ linkedPcInfo?.screen_index || 1 }} de {{ linkedPcInfo?.total_screens || 1 }}
+                          </span>
+                        </div>
+                      </div>
+                      <div class="col-6 col-sm-4">
+                        <div class="trmm-spec-field">
+                          <span class="trmm-spec-lbl">Modelo do Computador</span>
+                          <span class="trmm-spec-val">{{ linkedPcInfo?.model || "—" }}</span>
+                        </div>
+                      </div>
+                      <div class="col-6 col-sm-4">
+                        <div class="trmm-spec-field">
+                          <span class="trmm-spec-lbl">Usuário / Setor do PC</span>
+                          <span class="trmm-spec-val">{{ [linkedPcInfo?.user, linkedPcInfo?.sector].filter(Boolean).join(" • ") || "—" }}</span>
+                        </div>
+                      </div>
+                      <div class="col-6 col-sm-4">
+                        <div class="trmm-spec-field">
+                          <span class="trmm-spec-lbl">Patrimônio do PC</span>
+                          <span class="trmm-spec-val">{{ linkedPcInfo?.patrimonio || "Não definido" }}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Complete EDID Technical Specs -->
                   <div class="row q-col-gutter-xs">
                     <div class="col-6 col-sm-4">
                       <div class="trmm-spec-field">
-                        <span class="trmm-spec-lbl">PC Conectado</span>
-                        <span class="trmm-spec-val text-indigo-4">{{ currentItem.matched_agent_hostname || String(extraDataObj.linked_agent_hostname || "—") }}</span>
+                        <span class="trmm-spec-lbl">Polegadas / Dimensões</span>
+                        <span class="trmm-spec-val">
+                          {{ String(extraDataObj.size_label || "—") }}
+                          <span v-if="extraDataObj.physical_dims"> ({{ String(extraDataObj.physical_dims) }})</span>
+                        </span>
                       </div>
                     </div>
                     <div class="col-6 col-sm-4">
                       <div class="trmm-spec-field">
-                        <span class="trmm-spec-lbl">Tamanho / Resolução</span>
-                        <span class="trmm-spec-val">{{ String(extraDataObj.size_label || "—") }} {{ extraDataObj.resolution ? `• ${extraDataObj.resolution}` : "" }}</span>
+                        <span class="trmm-spec-lbl">Resolução Nativa / Taxa</span>
+                        <span class="trmm-spec-val">
+                          {{ String(extraDataObj.resolution_display || extraDataObj.resolution || "—") }}
+                          <span v-if="Number(extraDataObj.max_hz || 0) > Number(extraDataObj.refresh_hz || 0)">
+                            (máx {{ extraDataObj.max_hz }}Hz)
+                          </span>
+                        </span>
                       </div>
                     </div>
-                    <div class="col-12 col-sm-4">
+                    <div class="col-6 col-sm-4">
                       <div class="trmm-spec-field">
-                        <span class="trmm-spec-lbl">Conexão / Ano</span>
-                        <span class="trmm-spec-val">{{ String(extraDataObj.connection || "—") }}{{ extraDataObj.manufacture_year ? ` • ${extraDataObj.manufacture_year}` : "" }}</span>
+                        <span class="trmm-spec-lbl">Conexão / Sinal</span>
+                        <span class="trmm-spec-val">
+                          {{ String(extraDataObj.connection || "—") }}
+                          {{ extraDataObj.digital === true ? "• Digital" : extraDataObj.digital === false ? "• Analógico" : "" }}
+                        </span>
+                      </div>
+                    </div>
+                    <div class="col-6 col-sm-4">
+                      <div class="trmm-spec-field">
+                        <span class="trmm-spec-lbl">Fabricação (Ano / Sem.)</span>
+                        <span class="trmm-spec-val">
+                          {{ extraDataObj.manufacture_year ? `${extraDataObj.manufacture_year}${extraDataObj.manufacture_week ? ` (Sem. ${extraDataObj.manufacture_week})` : ""}` : "—" }}
+                        </span>
+                      </div>
+                    </div>
+                    <div class="col-6 col-sm-4">
+                      <div class="trmm-spec-field">
+                        <span class="trmm-spec-lbl">Código EDID / Produto</span>
+                        <span class="trmm-spec-val">
+                          {{ [extraDataObj.mfg_code, extraDataObj.product_code].filter(Boolean).join("-") || "—" }}
+                        </span>
+                      </div>
+                    </div>
+                    <div v-if="extraDataObj.panel_oem || extraDataObj.panel_code" class="col-6 col-sm-4">
+                      <div class="trmm-spec-field">
+                        <span class="trmm-spec-lbl">Painel LCD (OEM)</span>
+                        <span class="trmm-spec-val">
+                          {{ [extraDataObj.panel_oem, extraDataObj.panel_code].filter(Boolean).join(" • ") }}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -508,18 +613,23 @@
                 <q-list v-else dense separator>
                   <q-item v-for="(m, idx) in connectedMonitors" :key="idx" class="q-px-xs">
                     <q-item-section avatar style="min-width: 32px">
-                      <q-icon :name="m.is_internal ? 'laptop' : 'desktop_windows'" color="indigo-4" size="20px" />
+                      <q-icon :name="m.is_internal ? 'laptop' : m.is_tv ? 'tv' : 'desktop_windows'" :color="m.is_internal ? 'blue-grey-4' : 'indigo-4'" size="20px" />
                     </q-item-section>
                     <q-item-section>
                       <q-item-label class="text-weight-bold">
                         {{ m.manufacturer }} {{ m.model }}
                         <q-badge v-if="m.patrimonio" color="teal-7" class="q-ml-xs">Pat: {{ m.patrimonio }}</q-badge>
+                        <q-badge outline :color="m.is_internal ? 'grey-5' : 'indigo-4'" class="q-ml-xs" style="font-size: 9.5px">
+                          {{ m.screen_kind || (m.is_internal ? "Tela Notebook" : "Externo") }}
+                        </q-badge>
                       </q-item-label>
                       <q-item-label caption>
                         {{ m.size_label || (m.inches ? `${m.inches}"` : "") }}
+                        <span v-if="m.physical_dims"> ({{ m.physical_dims }})</span>
                         <span v-if="m.connection"> &bull; {{ m.connection }}</span>
-                        <span v-if="m.resolution"> &bull; {{ m.resolution }}</span>
+                        <span v-if="m.resolution_display || m.resolution"> &bull; {{ m.resolution_display || m.resolution }}</span>
                         <span v-if="m.serial_number"> &bull; S/N: {{ m.serial_number }}</span>
+                        <span v-if="m.year"> &bull; Fab. {{ m.year }}</span>
                       </q-item-label>
                     </q-item-section>
                   </q-item>
@@ -733,6 +843,7 @@ import {
   updateEquipmentLifecycle,
   type EquipmentLifecycleInfo,
   type EquipmentHardwareSpecs,
+  type LinkedPcInfo,
   type MonitorDisplayInfo,
   type MobilePresenceInfo,
 } from "@/api/enhanced";
@@ -778,6 +889,7 @@ export interface SpecModalItem {
   extra_data?: Record<string, unknown>;
   lifecycle?: EquipmentLifecycleInfo;
   hardware_specs?: EquipmentHardwareSpecs | null;
+  linked_pc?: LinkedPcInfo | null;
   matched_agent_hostname?: string;
 }
 
@@ -883,6 +995,25 @@ const activeLifecycle = computed<EquipmentLifecycleInfo>(() => {
 
 const extraDataObj = computed<Record<string, unknown>>(() => {
   return (currentItem.value?.extra_data || {}) as Record<string, unknown>;
+});
+
+const linkedPcInfo = computed<LinkedPcInfo | null>(() => {
+  if (currentItem.value?.linked_pc) return currentItem.value.linked_pc;
+  const ex = extraDataObj.value;
+  const host = currentItem.value?.matched_agent_hostname || String(ex.linked_agent_hostname || "");
+  if (!host) return null;
+  return {
+    agent_id: String(ex.linked_agent_id || "") || null,
+    hostname: host,
+    ip: String(ex.linked_agent_ip || ""),
+    patrimonio: String(ex.linked_agent_patrimonio || ""),
+    sector: String(ex.linked_agent_sector || ""),
+    user: String(ex.linked_agent_user || ""),
+    model: String(ex.linked_agent_model || ""),
+    status: "",
+    screen_index: Number(ex.screen_index || 1),
+    total_screens: Number(ex.total_screens_on_pc || 1),
+  };
 });
 
 const displayName = computed(() => currentItem.value?.hostname || currentItem.value?.name || "Equipamento");
@@ -1296,11 +1427,28 @@ function printSpecSheet() {
       ? physicalDisks.value.map((p) => esc(p)).join("<br>")
       : "—";
 
+  const linkedPcPrintHtml =
+    currentItem.value.category === "monitor" && linkedPcInfo.value
+      ? `<div class="sec">
+          <div class="sec-title">Computador Onde Este Monitor Está Conectado &amp; Dados EDID</div>
+          <div class="grid2">
+            <div><span class="lbl">Computador (Hostname):</span> <b>${esc(linkedPcInfo.value.hostname || "—")}</b></div>
+            <div><span class="lbl">IP do Computador:</span> ${esc(linkedPcInfo.value.ip || "—")}</div>
+            <div><span class="lbl">Modelo do Computador:</span> ${esc(linkedPcInfo.value.model || "—")}</div>
+            <div><span class="lbl">Posição / Patrimônio PC:</span> Tela ${esc(linkedPcInfo.value.screen_index)} de ${esc(linkedPcInfo.value.total_screens)} &bull; Pat PC: ${esc(linkedPcInfo.value.patrimonio || "—")}</div>
+            <div><span class="lbl">Polegadas / Dimensões:</span> ${esc(extraDataObj.value.size_label || "—")}${extraDataObj.value.physical_dims ? ` (${esc(extraDataObj.value.physical_dims)})` : ""}</div>
+            <div><span class="lbl">Resolução / Conexão:</span> ${esc(extraDataObj.value.resolution_display || extraDataObj.value.resolution || "—")} &bull; ${esc(extraDataObj.value.connection || "—")}</div>
+            <div><span class="lbl">Fabricação / Código EDID:</span> ${extraDataObj.value.manufacture_year ? esc(extraDataObj.value.manufacture_year) : "—"} &bull; ${esc([extraDataObj.value.mfg_code, extraDataObj.value.product_code].filter(Boolean).join("-") || "—")}</div>
+            <div><span class="lbl">Tipo / Painel OEM:</span> ${esc(currentItem.value.asset_subtype || "Monitor")}${extraDataObj.value.panel_oem ? ` (${esc(extraDataObj.value.panel_oem)})` : ""}</div>
+          </div>
+        </div>`
+      : "";
+
   const monsHtml = connectedMonitors.value.length
     ? connectedMonitors.value
         .map(
           (m) =>
-            `<li><b>${esc(m.manufacturer)} ${esc(m.model)}</b>${m.size_label ? ` (${esc(m.size_label)})` : ""}${m.connection ? ` • ${esc(m.connection)}` : ""}${m.serial_number ? ` • S/N: ${esc(m.serial_number)}` : ""}${m.patrimonio ? ` • Pat: ${esc(m.patrimonio)}` : ""}</li>`,
+            `<li><b>${esc(m.manufacturer)} ${esc(m.model)}</b>${m.size_label ? ` (${esc(m.size_label)})` : ""}${m.connection ? ` • ${esc(m.connection)}` : ""}${m.resolution_display || m.resolution ? ` • ${esc(m.resolution_display || m.resolution)}` : ""}${m.serial_number ? ` • S/N: ${esc(m.serial_number)}` : ""}${m.patrimonio ? ` • Pat: ${esc(m.patrimonio)}` : ""}</li>`,
         )
         .join("")
     : "";
@@ -1392,6 +1540,7 @@ function printSpecSheet() {
       </div>
       ${currentItem.value.notes ? `<div style="margin-top:8px"><span class="lbl">Observações:</span> ${esc(currentItem.value.notes)}</div>` : ""}
     </div>
+    ${linkedPcPrintHtml}
     ${monsHtml ? `<div class="sec"><div class="sec-title">Monitores / Telas Conectadas (${connectedMonitors.value.length})</div><ul>${monsHtml}</ul></div>` : ""}
     ${signaturesHtml}
     <div class="foot">Documento gerado oficialmente pelo sistema Suporte CRD (Inventário &amp; Gestão de TI) em ${esc(nowStr)}.</div>

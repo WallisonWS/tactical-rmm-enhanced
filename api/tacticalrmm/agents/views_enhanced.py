@@ -3998,6 +3998,8 @@ def _infer_inventory_category(
 def _build_agent_match_lookup(agents_qs) -> Dict[str, Agent]:
     lookup: Dict[str, Agent] = {}
     for ag in agents_qs:
+        if ag.agent_id:
+            lookup[f"id:{ag.agent_id}"] = ag
         for ip in _extract_agent_ips(ag):
             lookup.setdefault(f"ip:{ip}", ag)
         host = (ag.hostname or "").strip().upper()
@@ -4246,9 +4248,17 @@ def _serialize_agent_inventory_row(
         "model_name": model_name,
         "serial_number": (tag.serial_number if tag and tag.serial_number else "") or prof.get("serial_number", ""),
         "operating_system": os_display,
-        "logged_in_username": ag.logged_in_username or ag.last_logged_in_user or "",
+        "logged_in_username": (
+            ""
+            if str(ag.logged_in_username or ag.last_logged_in_user or "").strip().lower() in ("none", "-", "null")
+            else str(ag.logged_in_username or ag.last_logged_in_user or "").strip()
+        ),
         "sector_location": tag.sector_location if tag else "",
-        "responsible": tag.responsible if tag else "",
+        "responsible": (
+            ""
+            if str(tag.responsible if tag else "").strip().lower() in ("none", "-", "null")
+            else str(tag.responsible if tag else "").strip()
+        ),
         "status": ag.status if has_real_agent else op_status,
         "operational_status": op_status,
         "lifecycle": lifecycle,
@@ -4281,9 +4291,13 @@ def _serialize_standalone_inventory_row(
 
     matched_ag: Optional[Agent] = None
     if asset.category == "monitor":
-        linked_host = str(ex.get("linked_agent_hostname") or "").strip().upper()
-        if linked_host:
-            matched_ag = tactical_lookup.get(f"host:{linked_host}")
+        linked_id = str(ex.get("linked_agent_id") or "").strip()
+        if linked_id:
+            matched_ag = tactical_lookup.get(f"id:{linked_id}")
+        if matched_ag is None:
+            linked_host = str(ex.get("linked_agent_hostname") or "").strip().upper()
+            if linked_host:
+                matched_ag = tactical_lookup.get(f"host:{linked_host}")
     elif asset.category != "celular_mobile":
         if ip_clean:
             matched_ag = tactical_lookup.get(f"ip:{ip_clean}")
@@ -4299,6 +4313,55 @@ def _serialize_standalone_inventory_row(
     )
     op_status = asset.status or "ativo"
     lifecycle = _compute_lifecycle_info(asset.category, op_status, ex)
+
+    # Clean stale "None" responsible values
+    raw_resp = str(asset.responsible or "").strip()
+    clean_resp = "" if raw_resp.lower() in ("none", "-", "null") else raw_resp
+
+    # Build rich live Linked PC metadata for Monitors (so every monitor shows exact PC hostname, IP, model, sector, user, patrimonio)
+    linked_pc: Optional[Dict[str, Any]] = None
+    if asset.category == "monitor":
+        pc_tag = getattr(matched_ag, "inventory_record", None) if matched_ag else None
+        pc_ips = _extract_agent_ips(matched_ag) if matched_ag else []
+        pc_ip = (pc_ips[0] if pc_ips else "") or str(ex.get("linked_agent_ip") or "").strip()
+        pc_user_raw = ""
+        if matched_ag:
+            pc_user_raw = str(
+                (pc_tag.responsible if pc_tag else "")
+                or matched_ag.logged_in_username
+                or matched_ag.last_logged_in_user
+                or ""
+            ).strip()
+        if pc_user_raw.lower() in ("none", "-", "null"):
+            pc_user_raw = ""
+        pc_user = pc_user_raw or str(ex.get("linked_agent_user") or "").strip()
+        if pc_user.lower() in ("none", "-", "null"):
+            pc_user = ""
+        pc_model = ""
+        if matched_ag:
+            with suppress(Exception):
+                mm = str(matched_ag.make_model or "").strip()
+                if mm and mm.lower() != "unknown make/model":
+                    pc_model = mm
+        pc_model = pc_model or str(ex.get("linked_agent_model") or "").strip()
+        pc_sector = ((pc_tag.sector_location if pc_tag else "") or str(ex.get("linked_agent_sector") or "")).strip()
+        pc_pat = ((pc_tag.patrimonio if pc_tag else "") or str(ex.get("linked_agent_patrimonio") or "")).strip()
+        pc_host = matched_ag.hostname if matched_ag else str(ex.get("linked_agent_hostname") or "").strip()
+        if pc_host or matched_ag:
+            linked_pc = {
+                "agent_id": matched_ag.agent_id if matched_ag else (ex.get("linked_agent_id") or None),
+                "hostname": pc_host,
+                "ip": pc_ip,
+                "patrimonio": pc_pat,
+                "sector": pc_sector,
+                "user": pc_user,
+                "model": pc_model,
+                "status": matched_ag.status if matched_ag else "",
+                "screen_index": int(ex.get("screen_index") or 1),
+                "total_screens": int(ex.get("total_screens_on_pc") or 1),
+            }
+            if not clean_resp and pc_user:
+                clean_resp = pc_user
 
     return {
         "row_key": f"asset:{asset.pk}",
@@ -4322,12 +4385,13 @@ def _serialize_standalone_inventory_row(
         "serial_number": asset.serial_number,
         "operating_system": asset.operating_system,
         "logged_in_username": "",
-        "sector_location": asset.sector_location,
-        "responsible": asset.responsible,
+        "sector_location": asset.sector_location or (linked_pc["sector"] if linked_pc else ""),
+        "responsible": clean_resp,
         "status": op_status,
         "operational_status": op_status,
         "lifecycle": lifecycle,
         "hardware_specs": None,
+        "linked_pc": linked_pc,
         "source": asset.source or "manual",
         "notes": asset.notes,
         "monitors": [],
@@ -4554,10 +4618,18 @@ class FleetInventoryAssetsView(APIView):
                     "serial_number": asset.serial_number or "",
                     "inches": ex.get("inches") or 0,
                     "size_label": ex.get("size_label") or "",
+                    "physical_dims": ex.get("physical_dims") or "",
                     "connection": ex.get("connection") or "",
                     "resolution": ex.get("resolution") or "",
+                    "refresh_hz": ex.get("refresh_hz") or 0,
+                    "max_hz": ex.get("max_hz") or 0,
+                    "resolution_display": ex.get("resolution_display") or ex.get("resolution") or "",
                     "year": ex.get("manufacture_year") or 0,
+                    "week": ex.get("manufacture_week") or 0,
                     "is_internal": bool(ex.get("is_internal")),
+                    "is_tv": bool(ex.get("is_tv")),
+                    "panel_oem": ex.get("panel_oem") or "",
+                    "panel_code": ex.get("panel_code") or "",
                     "screen_kind": asset.asset_subtype or ("Tela Integrada (Notebook)" if ex.get("is_internal") else "Monitor Externo"),
                     "short_label": (asset.name or "").split(" — ")[0],
                 }

@@ -1363,12 +1363,33 @@ export interface MonitorDisplayInfo {
   serial_number?: string;
   inches?: number;
   size_label?: string;
+  physical_dims?: string;
   connection?: string;
   resolution?: string;
+  refresh_hz?: number;
+  max_hz?: number;
+  resolution_display?: string;
   year?: number;
+  week?: number;
   is_internal?: boolean;
+  is_tv?: boolean;
+  panel_oem?: string;
+  panel_code?: string;
   screen_kind?: string;
   short_label: string;
+}
+
+export interface LinkedPcInfo {
+  agent_id: string | null;
+  hostname: string;
+  ip: string;
+  patrimonio: string;
+  sector: string;
+  user: string;
+  model: string;
+  status: string;
+  screen_index: number;
+  total_screens: number;
 }
 
 export interface MobilePresenceEvent {
@@ -1444,6 +1465,7 @@ export interface InventoryAssetRow {
   operational_status?: string;
   lifecycle?: EquipmentLifecycleInfo;
   hardware_specs?: EquipmentHardwareSpecs | null;
+  linked_pc?: LinkedPcInfo | null;
   source: string;
   notes: string;
   monitors?: MonitorDisplayInfo[];

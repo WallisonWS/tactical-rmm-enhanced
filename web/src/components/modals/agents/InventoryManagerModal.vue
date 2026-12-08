@@ -582,11 +582,35 @@
         </template>
 
         <template v-slot:body-cell-network="props">
-          <q-td :props="props">
-            <div class="text-weight-medium">{{ props.row.ip_address || "-" }}</div>
-            <div class="text-caption text-grey-5" v-if="props.row.mac_address">
-              MAC: {{ props.row.mac_address }}
-            </div>
+          <q-td :props="props" style="max-width: 240px; white-space: normal">
+            <template v-if="props.row.category === 'monitor' && (props.row.linked_pc?.hostname || props.row.matched_agent_hostname)">
+              <div class="row items-center no-wrap" style="gap: 4px">
+                <q-badge
+                  class="cursor-pointer text-weight-bold"
+                  :color="props.row.linked_pc?.status === 'online' ? 'teal-8' : 'blue-grey-8'"
+                  text-color="white"
+                  @click="openLinkedPcSpecs(props.row)"
+                >
+                  <q-icon name="computer" size="11px" class="q-mr-xs" />
+                  {{ props.row.linked_pc?.hostname || props.row.matched_agent_hostname }}
+                  <q-tooltip>Clique para abrir as especificações deste computador</q-tooltip>
+                </q-badge>
+              </div>
+              <div class="text-caption text-grey-5" style="font-size: 10.5px">
+                <span v-if="props.row.linked_pc?.ip">IP: {{ props.row.linked_pc.ip }}</span>
+                <span v-if="props.row.linked_pc?.ip && props.row.linked_pc?.total_screens"> &bull; </span>
+                <span v-if="props.row.linked_pc?.total_screens">
+                  Tela {{ props.row.linked_pc.screen_index }}/{{ props.row.linked_pc.total_screens }}
+                </span>
+                <span v-if="props.row.linked_pc?.patrimonio"> &bull; Pat PC: {{ props.row.linked_pc.patrimonio }}</span>
+              </div>
+            </template>
+            <template v-else>
+              <div class="text-weight-medium">{{ props.row.ip_address || "-" }}</div>
+              <div class="text-caption text-grey-5" v-if="props.row.mac_address">
+                MAC: {{ props.row.mac_address }}
+              </div>
+            </template>
           </q-td>
         </template>
 
@@ -1509,7 +1533,15 @@ const filterClient = ref("Todos");
 const filterSite = ref("Todos");
 const filterCategory = ref("all");
 const filterMode = ref<
-  "all" | "agent_only" | "agentless_only" | "missing_patrimonio" | "in_maintenance" | "loaned" | "overdue_lifecycle"
+  | "all"
+  | "agent_only"
+  | "agentless_only"
+  | "missing_patrimonio"
+  | "in_maintenance"
+  | "loaned"
+  | "overdue_lifecycle"
+  | "external_monitors_only"
+  | "internal_screens_only"
 >("all");
 const search = ref("");
 const showSpecModal = ref(false);
@@ -1669,6 +1701,8 @@ const importCategoryOptions = [
 
 const modeFilterOptions = [
   { label: "Todos os Itens", value: "all" },
+  { label: "Somente Monitores Externos / TVs", value: "external_monitors_only" },
+  { label: "Somente Telas Integradas (Notebooks)", value: "internal_screens_only" },
   { label: "Somente Em Manutenção", value: "in_maintenance" },
   { label: "Somente Emprestados", value: "loaned" },
   { label: "Atrasados (Manut. / Emprést.)", value: "overdue_lifecycle" },
@@ -1785,7 +1819,7 @@ const columns = [
   { name: "category", label: "Classificação", field: "category", sortable: true, align: "left" as const },
   { name: "site", label: "Empresa / Unidade", field: "client_name", sortable: true, align: "left" as const },
   { name: "sector_location", label: "Setor / Localização", field: "sector_location", sortable: true, align: "left" as const },
-  { name: "network", label: "IP / MAC", field: "ip_address", sortable: true, align: "left" as const },
+  { name: "network", label: "IP / MAC / PC Vinculado", field: "ip_address", sortable: true, align: "left" as const },
   { name: "hardware", label: "Fabricante / Modelo / Série", field: "manufacturer", sortable: true, align: "left" as const },
   { name: "status_source", label: "Origem / Status", field: "status", sortable: true, align: "center" as const },
   { name: "actions", label: "Ações", field: "actions", align: "right" as const },
@@ -1985,6 +2019,12 @@ const filteredRows = computed(() => {
     if (filterMode.value === "in_maintenance" && r.lifecycle?.state !== "manutencao") return false;
     if (filterMode.value === "loaned" && r.lifecycle?.state !== "emprestado") return false;
     if (filterMode.value === "overdue_lifecycle" && !r.lifecycle?.is_overdue) return false;
+    if (filterMode.value === "external_monitors_only") {
+      if (r.category !== "monitor" || Boolean(r.extra_data?.is_internal)) return false;
+    }
+    if (filterMode.value === "internal_screens_only") {
+      if (r.category !== "monitor" || !r.extra_data?.is_internal) return false;
+    }
     if (q) {
       const hay = [
         r.patrimonio,
@@ -1999,6 +2039,10 @@ const filteredRows = computed(() => {
         r.asset_subtype,
         r.client_name,
         r.site_name,
+        r.linked_pc?.hostname,
+        r.linked_pc?.ip,
+        r.linked_pc?.model,
+        r.matched_agent_hostname,
         r.lifecycle?.borrower,
         r.lifecycle?.borrower_contact,
         r.lifecycle?.vendor,
@@ -2095,6 +2139,21 @@ function openSpecModal(row: InventoryAssetRow, action: "view" | "maintenance" | 
   specModalRow.value = row;
   specInitialAction.value = action;
   showSpecModal.value = true;
+}
+
+function openLinkedPcSpecs(monRow: InventoryAssetRow) {
+  const targetId = monRow.linked_pc?.agent_id || monRow.matched_agent_id;
+  const targetHost = (monRow.linked_pc?.hostname || monRow.matched_agent_hostname || "").toUpperCase();
+  const pcRow = items.value.find(
+    (it) =>
+      (targetId && it.agent_id === targetId) ||
+      (targetHost && it.has_agent && (it.name || "").toUpperCase() === targetHost),
+  );
+  if (pcRow) {
+    openSpecModal(pcRow, "view");
+  } else {
+    openSpecModal(monRow, "view");
+  }
 }
 
 function onFormCategoryChange(cat: InventoryCategory) {
@@ -2689,6 +2748,7 @@ function exportCsv() {
     "Modelo",
     "N Serie",
     "Monitoramento / Presenca",
+    "Computador Vinculado (PC / IP)",
     "Telas Conectadas / Detalhes",
     "Situacao Controle",
     "Emprestado Para / Assistencia",
@@ -2703,11 +2763,15 @@ function exportCsv() {
     const lc = r.lifecycle;
     const lcTarget = lc?.state === "emprestado" ? lc.borrower : lc?.state === "manutencao" ? lc.vendor : "";
     const lcRef = lc?.state === "emprestado" ? lc.borrower_contact : lc?.state === "manutencao" ? lc.ticket : "";
+    const linkedPcCsv =
+      r.category === "monitor" && (r.linked_pc?.hostname || r.matched_agent_hostname)
+        ? `${r.linked_pc?.hostname || r.matched_agent_hostname}${r.linked_pc?.ip ? ` (${r.linked_pc.ip})` : ""}${r.linked_pc?.total_screens ? ` - Tela ${r.linked_pc.screen_index}/${r.linked_pc.total_screens}` : ""}`
+        : "-";
     const monSummary =
       r.has_agent && r.monitors && r.monitors.length > 0
         ? `${r.monitors.length} tela(s): ${r.monitors.map((m) => m.short_label).join(" | ")}`
-        : r.category === "monitor" && r.matched_agent_hostname
-          ? `Conectado em ${r.matched_agent_hostname}`
+        : r.category === "monitor"
+          ? `${r.operating_system || "-"}${r.extra_data?.physical_dims ? ` (${r.extra_data.physical_dims})` : ""}`
           : r.category === "celular_mobile" && r.mobile_presence
             ? `${r.mobile_presence.presence_label}${r.mobile_presence.battery_percent !== null ? ` (Bat: ${r.mobile_presence.battery_percent}%)` : ""}${r.mobile_presence.imei ? ` IMEI: ${r.mobile_presence.imei}` : ""}`
             : "-";
@@ -2736,6 +2800,7 @@ function exportCsv() {
         r.model_name || "-",
         r.serial_number && r.serial_number !== r.mac_address ? r.serial_number : "-",
         monStatus,
+        linkedPcCsv,
         monSummary,
         lc?.state_label || "Em Operacao",
         lcTarget || "-",
@@ -2815,7 +2880,7 @@ function printReport() {
         <td style="white-space:nowrap">${escHtml(shortCategoryLabel(r.category))}</td>
         <td><b>${escHtml(r.client_name)}</b><br><small>${escHtml(r.site_name)}</small></td>
         <td>${escHtml(r.sector_location || "-")}${r.responsible ? `<br><small style="color:#555">Resp: ${escHtml(r.responsible)}</small>` : ""}</td>
-        <td style="white-space:nowrap">${escHtml(r.ip_address || "-")}<br><small style="color:#555">${escHtml(r.mac_address || "")}</small></td>
+        <td style="white-space:nowrap">${r.category === "monitor" && (r.linked_pc?.hostname || r.matched_agent_hostname) ? `<b>PC: ${escHtml(r.linked_pc?.hostname || r.matched_agent_hostname)}</b><br><small style="color:#555">${escHtml(r.linked_pc?.ip || "-")}${r.linked_pc?.total_screens ? ` • Tela ${r.linked_pc.screen_index}/${r.linked_pc.total_screens}` : ""}</small>` : `${escHtml(r.ip_address || "-")}<br><small style="color:#555">${escHtml(r.mac_address || "")}</small>`}</td>
         <td>${escHtml(formatHardwareLabel(r.manufacturer, r.model_name))}${r.serial_number && r.serial_number !== r.mac_address ? `<br><small style="color:#555">S/N: ${escHtml(r.serial_number)}</small>` : ""}</td>
         <td>${combinedDetails}</td>
         <td style="white-space:nowrap">${escHtml(r.has_agent ? "Com Agente" : sourceLabel(r.source))}</td>

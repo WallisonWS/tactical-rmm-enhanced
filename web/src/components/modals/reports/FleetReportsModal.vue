@@ -608,6 +608,21 @@
           </q-td>
         </template>
 
+        <template v-slot:body-cell-local_ips="props">
+          <q-td :props="props" style="white-space: normal">
+            <template v-if="props.row.category === 'monitor' && (props.row.linked_pc?.hostname || props.row.matched_agent_hostname)">
+              <div class="text-weight-bold text-teal-4">
+                PC: {{ props.row.linked_pc?.hostname || props.row.matched_agent_hostname }}
+              </div>
+              <div class="text-caption text-grey-5" style="font-size: 10.5px">
+                {{ props.row.linked_pc?.ip || "—" }}
+                <span v-if="props.row.linked_pc?.total_screens"> &bull; Tela {{ props.row.linked_pc.screen_index }}/{{ props.row.linked_pc.total_screens }}</span>
+              </div>
+            </template>
+            <span v-else>{{ props.row.local_ips }}</span>
+          </q-td>
+        </template>
+
         <template v-slot:body-cell-ad_status="props">
           <q-td :props="props">
             <q-badge
@@ -845,8 +860,8 @@ export default {
       { name: "monitor_status", label: "Status", field: "monitor_status_label", sortable: true, align: "left" },
       { name: "ad_status", label: "Active Directory", field: "ad_label", sortable: true, align: "left" },
       { name: "logged_username", label: "Usuário", field: "logged_username", sortable: true, align: "left" },
-      { name: "operating_system", label: "SO / Função Clínica", field: "operating_system", sortable: true, align: "left" },
-      { name: "local_ips", label: "IP Local (LAN)", field: "local_ips", sortable: true, align: "left" },
+      { name: "operating_system", label: "SO / Especificação Tela", field: "operating_system", sortable: true, align: "left" },
+      { name: "local_ips", label: "IP Local / PC Vinculado", field: "local_ips", sortable: true, align: "left" },
       { name: "make_model", label: "Fabricante / Modelo", field: "make_model", sortable: true, align: "left" },
       { name: "serial_number", label: "Nº de Série", field: "serial_number", sortable: true, align: "left" },
       { name: "has_patches_pending", label: "Patches", field: "patches_label", sortable: true, align: "center" },
@@ -1112,7 +1127,10 @@ export default {
             is_windows_computer: isLanPc,
             logged_username: "—",
             operating_system: item.operating_system || item.asset_subtype || "—",
-            local_ips: (item.ip_address || "").trim() || "—",
+            local_ips:
+              category === "monitor" && (item.linked_pc?.hostname || item.matched_agent_hostname)
+                ? `PC: ${item.linked_pc?.hostname || item.matched_agent_hostname}${item.linked_pc?.ip ? ` (${item.linked_pc.ip})` : ""}`
+                : (item.ip_address || "").trim() || "—",
             public_ip: "—",
             mac_address: (item.mac_address || "").trim(),
             make_model: cleanMakeModel(item.manufacturer, item.model_name, ""),
@@ -1124,6 +1142,7 @@ export default {
             graphics_text: "",
             physical_disks_text: "",
             hardware_specs: null,
+            linked_pc: item.linked_pc || null,
             monitors: [],
             mobile_presence: item.mobile_presence || null,
             extra_data: item.extra_data || {},
@@ -1268,6 +1287,8 @@ export default {
             row.lifecycle?.vendor,
             row.lifecycle?.ticket,
             row.lifecycle?.reason,
+            row.linked_pc?.hostname,
+            row.linked_pc?.ip,
             row.matched_agent_hostname,
             row.notes,
           ]
