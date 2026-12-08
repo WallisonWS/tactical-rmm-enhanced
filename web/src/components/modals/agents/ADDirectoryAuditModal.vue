@@ -145,11 +145,17 @@
           <q-select
             v-model="selectedProbeId"
             dense
+            options-dense
             outlined
+            use-input
+            fill-input
+            hide-selected
+            input-debounce="0"
             emit-value
             map-options
-            :options="probeOptions"
+            :options="filteredProbeOptions"
             label="Agente de Consulta LDAP"
+            @filter="filterProbeOptions"
             @update:model-value="loadAudit"
           />
         </div>
@@ -158,20 +164,36 @@
             v-model="ldapServer"
             dense
             outlined
+            autocomplete="off"
+            name="ad_ldap_host_field"
             label="IP / FQDN do Controlador AD"
             placeholder="Ex: 10.10.x.x"
           />
         </div>
         <div class="col-6 col-sm-2">
-          <q-input v-model="pushUsername" dense outlined label="Usuário AD" placeholder="DOMINIO\\Admin" />
+          <q-input
+            v-model="pushUsername"
+            dense
+            outlined
+            autocomplete="off"
+            name="ad_ldap_admin_user"
+            :readonly="!credInputsUnlocked"
+            label="Admin AD (ex: DOMINIO\admin)"
+            placeholder="DOMINIO\Administrador"
+            @focus="credInputsUnlocked = true"
+          />
         </div>
         <div class="col-6 col-sm-2">
           <q-input
             v-model="pushPassword"
             dense
             outlined
+            autocomplete="new-password"
+            name="ad_ldap_admin_pass"
+            :readonly="!credInputsUnlocked"
             :type="showPassword ? 'text' : 'password'"
-            label="Senha AD"
+            label="Senha Admin AD"
+            @focus="credInputsUnlocked = true"
           />
         </div>
         <div class="col-12 col-sm-2">
@@ -540,12 +562,15 @@
                 :style="props.row.in_tactical ? '' : 'background: #659B5E; color: #fff'"
                 :color="props.row.in_tactical ? 'blue-grey-7' : undefined"
                 icon="install_desktop"
-                :label="props.row.in_tactical ? 'Reparar' : 'Instalar'"
+                :label="pushingRowName === props.row.name ? 'Instalando...' : props.row.in_tactical ? 'Reparar' : 'Instalar'"
                 class="q-px-sm"
-                :loading="pushLoading"
-                :disable="!selectedSite"
+                :loading="pushingRowName === props.row.name"
+                :disable="!selectedSite || (pushLoading && pushingRowName !== props.row.name)"
                 @click="runPushInstall([props.row], props.row.in_tactical)"
               >
+                <template v-slot:loading>
+                  <q-spinner-dots color="white" size="16px" />
+                </template>
                 <q-tooltip>
                   {{ props.row.in_tactical ? "Reinstalar / reparar agente remotamente" : `Instalar agente remotamente em ${props.row.name} (${selectedClient?.label || ""} / ${selectedSite?.label || ""})` }}
                 </q-tooltip>
@@ -588,8 +613,13 @@
               v-model="pushUsername"
               dense
               outlined
-              label="Admin AD (Opcional)"
-              placeholder="CRD\\Administrador"
+              clearable
+              autocomplete="off"
+              name="ad_push_domain_user"
+              :readonly="!credInputsUnlocked"
+              label="Admin AD (ex: DOMINIO\admin)"
+              placeholder="DOMINIO\Administrador"
+              @focus="credInputsUnlocked = true"
             />
           </div>
           <div class="col-6 col-sm-3 col-md-2">
@@ -597,8 +627,13 @@
               v-model="pushPassword"
               dense
               outlined
+              autocomplete="new-password"
+              name="ad_push_domain_pass"
+              :readonly="!credInputsUnlocked"
               :type="showPassword ? 'text' : 'password'"
-              label="Senha (em memória)"
+              label="Senha Admin AD"
+              placeholder="Senha do domínio"
+              @focus="credInputsUnlocked = true"
             >
               <template v-slot:append>
                 <q-icon
@@ -674,10 +709,14 @@
               icon="rocket_launch"
               :label="`Instalar Selecionados (${selectedRows.length})`"
               class="q-px-sm"
-              :loading="pushLoading"
-              :disable="!selectedRows.length || !selectedSite"
+              :loading="pushLoading && !pushingRowName"
+              :disable="!selectedRows.length || !selectedSite || pushLoading"
               @click="runPushInstall(selectedRows, forceReinstall)"
-            />
+            >
+              <template v-slot:loading>
+                <q-spinner-dots color="white" size="18px" />
+              </template>
+            </q-btn>
 
             <q-btn
               v-if="pushResults.length"
@@ -710,7 +749,18 @@
           <q-space />
           <q-btn dense flat icon="close" v-close-popup />
         </q-bar>
-        <q-card-section class="q-pa-sm">
+        <q-card-section class="q-pa-sm q-gutter-y-xs">
+          <q-banner
+            v-if="hasAuthErrorInPush"
+            dense
+            rounded
+            class="bg-amber-9 text-black"
+          >
+            <template v-slot:avatar>
+              <q-icon name="vpn_key" />
+            </template>
+            <b>Dica de autenticação AD:</b> informe uma conta com privilégio de <b>Administrador do Domínio</b> no formato <code>DOMINIO\usuario</code> (ou <code>usuario@dominio.local</code>) e a senha do Active Directory (não a senha do painel web).
+          </q-banner>
           <q-table
             dense
             flat
@@ -801,9 +851,12 @@ const downloadingGpo = ref(false);
 const publishingGpo = ref(false);
 const downloadingDcScript = ref(false);
 const pushLoading = ref(false);
+const pushingRowName = ref("");
 const pushCancelled = ref(false);
 const pushProgressMsg = ref("");
 const pushResults = ref<ADPushInstallResultItem[]>([]);
+const credInputsUnlocked = ref(false);
+const probeSearchTerm = ref("");
 
 const kpiCardClass = computed(() =>
   $q.dark.isActive ? "trmm-ad-kpi--dark" : "trmm-ad-kpi--light",
@@ -816,6 +869,26 @@ const probeOptions = computed(() => {
     value: p.agent_id,
   }));
 });
+
+const filteredProbeOptions = computed(() => {
+  const q = probeSearchTerm.value.trim().toLowerCase();
+  if (!q) return probeOptions.value;
+  return probeOptions.value.filter((o) => o.label.toLowerCase().includes(q));
+});
+
+function filterProbeOptions(val: string, update: (fn: () => void) => void) {
+  update(() => {
+    probeSearchTerm.value = val;
+  });
+}
+
+const hasAuthErrorInPush = computed(() =>
+  pushResults.value.some(
+    (r) =>
+      !r.success &&
+      /usu[aá]rio|senha|acesso negado|access is denied|logon failure/i.test(String(r.detail || "")),
+  ),
+);
 
 const siteOptions = computed(() => selectedClient.value?.sites || []);
 
@@ -1222,6 +1295,7 @@ async function onDownloadAllInOneDcScript() {
 async function runPushInstall(targets: ADDirectoryComputer[], force = false) {
   if (!selectedSite.value || !targets.length) return;
   pushLoading.value = true;
+  pushingRowName.value = targets.length === 1 ? targets[0].name : "";
   pushCancelled.value = false;
   pushProgressMsg.value = "";
   pushResults.value = [];
@@ -1262,6 +1336,7 @@ async function runPushInstall(targets: ADDirectoryComputer[], force = false) {
     notifyError(extractApiError(e, "Falha ao executar Push Remoto."));
   } finally {
     pushLoading.value = false;
+    pushingRowName.value = "";
     pushCancelled.value = false;
     pushProgressMsg.value = "";
   }
