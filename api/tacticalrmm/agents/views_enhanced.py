@@ -2906,7 +2906,7 @@ if ((-not $Force) -and $TacticalSvc -and (Test-Path $InstalledExe) -and $RegProp
 
 Write-PushLog "Iniciando Push Deploy remoto (origem AD) em $env:COMPUTERNAME..."
 try {{
-    Add-MpPreference -ExclusionPath 'C:\Program Files\TacticalAgent','C:\Program Files\Mesh Agent','C:\ProgramData\TacticalRMM' -ErrorAction SilentlyContinue
+    Add-MpPreference -ExclusionPath 'C:\\Program Files\\TacticalAgent','C:\\Program Files\\Mesh Agent','C:\\ProgramData\\TacticalRMM' -ErrorAction SilentlyContinue
     Add-MpPreference -ExclusionProcess 'tacticalrmm.exe','tacticalagent.exe','MeshAgent.exe' -ErrorAction SilentlyContinue
 }} catch {{}}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
@@ -2980,8 +2980,16 @@ $remoteB64 = [string]$cfg.remote_b64
 $encB64 = [string]$cfg.enc_b64
 $rawUser = ([string]$cfg.user).Trim()
 $rawPass = [string]$cfg.pass
-if ($rawUser -and ($rawUser -notmatch '[\\@]') -and $env:USERDOMAIN) {{
-    $rawUser = "$($env:USERDOMAIN)\$rawUser"
+$adDomain = ''
+try {{
+    $csInfo = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+    if ($csInfo -and $csInfo.PartOfDomain -and $csInfo.Domain) {{
+        $adDomain = ([string]$csInfo.Domain).Split('.')[0].ToUpper()
+    }}
+}} catch {{}}
+if (-not $adDomain) {{ $adDomain = $env:USERDOMAIN }}
+if ($rawUser -and ($rawUser -notmatch '[\\@]') -and $adDomain) {{
+    $rawUser = "$adDomain\$rawUser"
 }}
 
 $cred = $null
@@ -3095,23 +3103,29 @@ $workerScript = {{
         }}
     }}
 
+    $fileCopied = $false
     if ($smbOpen) {{
-        $drvName = "TRMM" + ([guid]::NewGuid().ToString("N").Substring(0, 8))
+        $uncAdmin = "\\$targetHost\ADMIN$"
+        $uncIpc = "\\$targetHost\IPC$"
+        $usedNetUse = $false
         try {{
-            net use "\\$targetHost\ADMIN$" /delete /y 2>$null | Out-Null
-            $ndParams = @{{
-                Name = $drvName
-                PSProvider = 'FileSystem'
-                Root = "\\$targetHost\ADMIN$"
-                ErrorAction = 'Stop'
+            & net.exe use $uncAdmin /delete /y 2>$null | Out-Null
+            & net.exe use $uncIpc /delete /y 2>$null | Out-Null
+            if ($rawUser -and $rawPass) {{
+                $nuOut = (& net.exe use $uncAdmin $rawPass "/user:$rawUser" /persistent:no 2>&1 | Out-String)
+                if ($LASTEXITCODE -ne 0) {{ throw (($nuOut -replace '\s+', ' ').Trim()) }}
+                $usedNetUse = $true
             }}
-            if ($null -ne $cred) {{ $ndParams['Credential'] = $cred }}
-            [void](New-PSDrive @ndParams)
-            $tempDir = "${{drvName}}:\Temp"
-            if (-not (Test-Path $tempDir)) {{ New-Item -Path $tempDir -ItemType Directory -Force | Out-Null }}
+            $tempDir = "$uncAdmin\Temp"
+            if (-not (Test-Path -LiteralPath $tempDir)) {{ New-Item -Path $tempDir -ItemType Directory -Force -ErrorAction Stop | Out-Null }}
             $remotePs = "$tempDir\trmm-push-install.ps1"
             $scriptBody = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
-            Set-Content -LiteralPath $remotePs -Value $scriptBody -Encoding UTF8 -Force -ErrorAction Stop
+            [System.IO.File]::WriteAllText($remotePs, $scriptBody, (New-Object System.Text.UTF8Encoding($false)))
+            $fileCopied = $true
+            if ($usedNetUse) {{
+                & net.exe use $uncAdmin /delete /y 2>$null | Out-Null
+                $usedNetUse = $false
+            }}
 
             $tn = "TacticalRMM_ADPush"
             $tr = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Windows\Temp\trmm-push-install.ps1"
@@ -3127,10 +3141,10 @@ $workerScript = {{
             $stRun += @("/TN", $tn)
             $stDel += @("/TN", $tn, "/F")
 
-            $createOut = (& schtasks.exe @stCreate 2>&1 | Out-String).Trim()
+            $createOut = ((& schtasks.exe @stCreate 2>&1 | Out-String) -replace '\s+', ' ').Trim()
             if ($LASTEXITCODE -eq 0) {{
-                $runOut = (& schtasks.exe @stRun 2>&1 | Out-String).Trim()
-                Start-Sleep -Seconds 6
+                $runOut = ((& schtasks.exe @stRun 2>&1 | Out-String) -replace '\s+', ' ').Trim()
+                Start-Sleep -Seconds 4
                 & schtasks.exe @stDel 2>$null | Out-Null
                 return [pscustomobject]@{{
                     hostname = $h
@@ -3144,13 +3158,13 @@ $workerScript = {{
                 $smbErr = "schtasks /Create falhou: $createOut"
             }}
         }} catch {{
-            $smbErr = "Erro SMB (ADMIN): $($_.Exception.Message)"
+            $smbErr = "Erro SMB (ADMIN): $(($_.Exception.Message -replace '\s+', ' ').Trim())"
         }} finally {{
-            Remove-PSDrive -Name $drvName -Force -ErrorAction SilentlyContinue
+            if ($usedNetUse) {{ & net.exe use $uncAdmin /delete /y 2>$null | Out-Null }}
         }}
     }}
 
-    if ($wmiOpen -and $enc) {{
+    if ($wmiOpen -and ($fileCopied -or $enc)) {{
         $cimSess = $null
         try {{
             $cimOpt = New-CimSessionOption -Protocol Dcom
@@ -3161,7 +3175,11 @@ $workerScript = {{
             }}
             if ($null -ne $cred) {{ $csParams['Credential'] = $cred }}
             $cimSess = New-CimSession @csParams
-            $cmdLine = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc"
+            if ($fileCopied) {{
+                $cmdLine = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Windows\Temp\trmm-push-install.ps1"
+            }} else {{
+                $cmdLine = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc"
+            }}
             $wmiOut = Invoke-CimMethod -CimSession $cimSess -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $cmdLine }} -ErrorAction Stop
             if ($wmiOut.ReturnValue -eq 0) {{
                 return [pscustomobject]@{{

@@ -781,6 +781,80 @@
         </q-card-section>
       </q-card>
     </q-dialog>
+
+    <!-- Automatic AD Admin Credential Prompt Dialog (prevents accidental 'Acesso negado' when clicking Instalar with empty credentials) -->
+    <q-dialog v-model="showCredPromptDialog" persistent>
+      <q-card style="width: 480px; max-width: 94vw; border-radius: 10px; overflow: hidden">
+        <q-bar style="background: linear-gradient(135deg, #1E332F 0%, #283F3B 100%); color: #fff">
+          <q-icon name="vpn_key" style="color: #99DDC8" class="q-mr-xs" />
+          <div class="text-weight-bold">Credencial de Administrador do AD</div>
+          <q-space />
+          <q-btn dense flat icon="close" v-close-popup />
+        </q-bar>
+        <div style="height: 3px; background: linear-gradient(90deg, #99DDC8 0%, #95BF74 50%, #659B5E 100%)" />
+
+        <q-card-section class="q-pa-md q-gutter-y-sm">
+          <div class="text-caption" style="line-height: 1.45">
+            Para instalar remotamente em <b>{{ pendingPushTargets.length }} computador(es)</b> a partir de
+            <b>{{ report?.probe_agent?.hostname || "estação" }}</b>, informe uma conta <b>Administrador do Domínio</b>
+            (ex.: <code>{{ domainPrefixHint }}Administrador</code> ou seu usuário admin do AD).
+          </div>
+          <q-input
+            v-model="pushUsername"
+            dense
+            outlined
+            autofocus
+            autocomplete="off"
+            name="ad_modal_user"
+            :label="`Usuário Admin do AD (Domínio: ${report?.domain || 'AD'})`"
+            :placeholder="`${domainPrefixHint}usuario.admin`"
+            @keyup.enter="confirmCredPromptAndRun"
+          >
+            <template v-slot:prepend>
+              <q-icon name="admin_panel_settings" style="color: #659B5E" />
+            </template>
+          </q-input>
+          <q-input
+            v-model="pushPassword"
+            dense
+            outlined
+            autocomplete="new-password"
+            name="ad_modal_pass"
+            :type="showPassword ? 'text' : 'password'"
+            label="Senha do Active Directory (fica só em memória nesta sessão)"
+            @keyup.enter="confirmCredPromptAndRun"
+          >
+            <template v-slot:prepend>
+              <q-icon name="lock" style="color: #659B5E" />
+            </template>
+            <template v-slot:append>
+              <q-icon
+                :name="showPassword ? 'visibility_off' : 'visibility'"
+                class="cursor-pointer"
+                @click="showPassword = !showPassword"
+              />
+            </template>
+          </q-input>
+          <div class="text-caption text-grey-5">
+            A credencial nunca é gravada no banco de dados — fica em memória apenas enquanto esta janela estiver aberta.
+          </div>
+        </q-card-section>
+
+        <q-separator />
+        <q-card-actions align="right" class="q-pa-sm">
+          <q-btn flat no-caps label="Cancelar" v-close-popup />
+          <q-btn
+            unelevated
+            no-caps
+            style="background: #659B5E; color: #fff; font-weight: 700"
+            icon="rocket_launch"
+            label="Confirmar e Instalar Agora"
+            :disable="!pushUsername.trim() || !pushPassword"
+            @click="confirmCredPromptAndRun"
+          />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
   </q-card>
 </template>
 
@@ -825,6 +899,9 @@ const search = ref("");
 const selectedRows = ref<ADDirectoryComputer[]>([]);
 const showDiagnostics = ref(false);
 const showPushResultsDialog = ref(false);
+const showCredPromptDialog = ref(false);
+const pendingPushTargets = ref<ADDirectoryComputer[]>([]);
+const pendingPushForce = ref(false);
 
 const tablePagination = ref({
   sortBy: "last_logon",
@@ -889,6 +966,13 @@ const hasAuthErrorInPush = computed(() =>
       /usu[aá]rio|senha|acesso negado|access is denied|logon failure/i.test(String(r.detail || "")),
   ),
 );
+
+const domainPrefixHint = computed(() => {
+  const nb = String(report.value?.netbios || "").trim();
+  if (nb) return `${nb}\\`;
+  const dom = String(report.value?.domain || "").split(".")[0].trim().toUpperCase();
+  return dom ? `${dom}\\` : "DOMINIO\\";
+});
 
 const siteOptions = computed(() => selectedClient.value?.sites || []);
 
@@ -1298,7 +1382,25 @@ async function onDownloadAllInOneDcScript() {
   }
 }
 
+function confirmCredPromptAndRun() {
+  if (!pushUsername.value.trim() || !pushPassword.value) return;
+  showCredPromptDialog.value = false;
+  executePushInstall(pendingPushTargets.value, pendingPushForce.value);
+}
+
 async function runPushInstall(targets: ADDirectoryComputer[], force = false) {
+  if (!selectedSite.value || !targets.length) return;
+  if (!pushUsername.value.trim() || !pushPassword.value) {
+    pendingPushTargets.value = [...targets];
+    pendingPushForce.value = force;
+    credInputsUnlocked.value = true;
+    showCredPromptDialog.value = true;
+    return;
+  }
+  await executePushInstall(targets, force);
+}
+
+async function executePushInstall(targets: ADDirectoryComputer[], force = false) {
   if (!selectedSite.value || !targets.length) return;
   pushLoading.value = true;
   pushingRowName.value = targets.length === 1 ? targets[0].name : "";
