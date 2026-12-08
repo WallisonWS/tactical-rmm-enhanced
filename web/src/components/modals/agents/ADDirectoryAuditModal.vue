@@ -740,7 +740,7 @@
 
     <!-- Push Deploy Results Sub-Dialog (Keeps main table clean & full-height!) -->
     <q-dialog v-model="showPushResultsDialog">
-      <q-card style="width: 820px; max-width: 95vw; border-radius: 10px; overflow: hidden">
+      <q-card style="width: 1100px; max-width: 96vw; border-radius: 10px; overflow: hidden">
         <q-bar style="background: linear-gradient(135deg, #1E332F 0%, #283F3B 100%); color: #fff">
           <q-icon name="fact_check" style="color: #99DDC8" class="q-mr-xs" />
           <div class="text-weight-bold">
@@ -1098,7 +1098,13 @@ const pushResultColumns = [
   { name: "ip", label: "IP", field: "ip", align: "left" as const },
   { name: "method", label: "Método", field: "method", align: "left" as const },
   { name: "success", label: "Resultado", field: "status", align: "left" as const },
-  { name: "detail", label: "Detalhe", field: "detail", align: "left" as const },
+  {
+    name: "detail",
+    label: "Detalhe",
+    field: "detail",
+    align: "left" as const,
+    style: "white-space: normal; word-break: break-word; min-width: 280px; max-width: 540px",
+  },
 ];
 
 interface RawSiteDto {
@@ -1327,9 +1333,15 @@ async function runPushInstall(targets: ADDirectoryComputer[], force = false) {
     }
 
     const okCnt = pushResults.value.filter((r) => r.success).length;
-    notifySuccess(
-      `${pushCancelled.value ? "Push interrompido pelo usuário" : "Push concluído"}: ${okCnt} de ${pushResults.value.length} comando(s) aceito(s). Novos agentes aparecerão no painel em ~30s.`,
-    );
+    if (okCnt > 0) {
+      notifySuccess(
+        `${pushCancelled.value ? "Push interrompido pelo usuário" : "Push concluído"}: ${okCnt} de ${pushResults.value.length} comando(s) aceito(s). Novos agentes aparecerão no painel em ~30s.`,
+      );
+    } else {
+      notifyError(
+        `Nenhum computador concluiu o Push (0 de ${pushResults.value.length}). Verifique os detalhes na janela de resultado.`,
+      );
+    }
     showPushResultsDialog.value = true;
     await store.dispatch("refreshDashboard");
   } catch (e: unknown) {
@@ -1492,6 +1504,14 @@ onMounted(async () => {
 .trmm-ad-table :deep(thead tr th) {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 3;
+  background: #1b2836 !important;
+  color: #e2e8f0 !important;
+  border-bottom: 1px solid rgba(153, 221, 200, 0.28);
+}
+
+.trmm-ad-card--light .trmm-ad-table :deep(thead tr th) {
+  background: #e2e8f0 !important;
+  color: #0f172a !important;
 }
 </style>

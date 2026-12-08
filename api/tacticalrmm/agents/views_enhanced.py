@@ -2905,6 +2905,10 @@ if ((-not $Force) -and $TacticalSvc -and (Test-Path $InstalledExe) -and $RegProp
 }}
 
 Write-PushLog "Iniciando Push Deploy remoto (origem AD) em $env:COMPUTERNAME..."
+try {{
+    Add-MpPreference -ExclusionPath 'C:\Program Files\TacticalAgent','C:\Program Files\Mesh Agent','C:\ProgramData\TacticalRMM' -ErrorAction SilentlyContinue
+    Add-MpPreference -ExclusionProcess 'tacticalrmm.exe','tacticalagent.exe','MeshAgent.exe' -ErrorAction SilentlyContinue
+}} catch {{}}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
 $osType = if ((Get-CimInstance Win32_OperatingSystem).ProductType -eq 1) {{ 'workstation' }} else {{ 'server' }}
 $atype = if ('{raw_agent_type}' -eq 'both') {{ $osType }} else {{ '{raw_agent_type}' }}
@@ -3107,7 +3111,7 @@ $workerScript = {{
             if (-not (Test-Path $tempDir)) {{ New-Item -Path $tempDir -ItemType Directory -Force | Out-Null }}
             $remotePs = "$tempDir\trmm-push-install.ps1"
             $scriptBody = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
-            [System.IO.File]::WriteAllText($remotePs, $scriptBody, (New-Object System.Text.UTF8Encoding($false)))
+            Set-Content -LiteralPath $remotePs -Value $scriptBody -Encoding UTF8 -Force -ErrorAction Stop
 
             $tn = "TacticalRMM_ADPush"
             $tr = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Windows\Temp\trmm-push-install.ps1"
