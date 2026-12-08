@@ -66,6 +66,19 @@
       </q-btn>
       <q-btn
         dense
+        outline
+        color="amber-2"
+        icon="cleaning_services"
+        label="Sem Duplicados"
+        no-caps
+        class="q-mr-xs q-px-sm"
+        :loading="deduplicating"
+        @click="runDeduplicateInventory"
+      >
+        <q-tooltip>Auditar e unificar automaticamente monitores duplicados ou PCs sem agente que já ganharam agente (preserva 100% do patrimônio e histórico)</q-tooltip>
+      </q-btn>
+      <q-btn
+        dense
         unelevated
         color="positive"
         icon="add_circle"
@@ -1476,6 +1489,7 @@ import {
   scanFleetMonitors,
   scanAgentMonitors,
   autoFillInventorySectors,
+  deduplicateInventoryAssets,
   createMobileEnrollToken,
   scanFleetMobilePresence,
   recordMobileMovement,
@@ -1505,6 +1519,7 @@ const scanningFleetMonitors = ref(false);
 const scanningAgentId = ref<string | null>(null);
 const scanningMobilePresence = ref(false);
 const autoFillingSectors = ref(false);
+const deduplicating = ref(false);
 
 const items = ref<InventoryAssetRow[]>([]);
 const sites = ref<InventorySiteOption[]>([]);
@@ -2285,6 +2300,7 @@ async function runFleetMonitorScan() {
         `${res.monitors_updated} atualizada(s)` +
         (res.monitors_moved ? `, ${res.monitors_moved} movida(s)` : "") +
         (res.monitors_disconnected ? `, ${res.monitors_disconnected} desconectada(s)` : "") +
+        (res.duplicates_removed ? `, ${res.duplicates_removed} duplicado(s) unificado(s)` : "") +
         ".",
     );
     await loadInventory();
@@ -2322,6 +2338,26 @@ async function runAutoFillSectors() {
     notifyError(extractErrMsg(e, "Erro ao preencher setores automaticamente."));
   } finally {
     autoFillingSectors.value = false;
+  }
+}
+
+async function runDeduplicateInventory() {
+  deduplicating.value = true;
+  try {
+    const scope = resolveSelectedScopeIds();
+    const res = await deduplicateInventoryAssets(scope);
+    if (res.total_removed === 0) {
+      notifySuccess("Auditoria concluída: nenhum item duplicado encontrado — inventário 100% limpo!");
+    } else {
+      notifySuccess(
+        `Limpeza concluída: ${res.monitors_merged} monitor(es) e ${res.agentless_merged} estação(ões) redundante(s) unificado(s) preservando patrimônio e histórico!`,
+      );
+    }
+    await loadInventory();
+  } catch (e: unknown) {
+    notifyError(extractErrMsg(e, "Erro ao auditar/limpar duplicados no inventário."));
+  } finally {
+    deduplicating.value = false;
   }
 }
 

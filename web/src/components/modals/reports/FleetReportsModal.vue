@@ -1258,7 +1258,7 @@ export default {
         } else if (selectedReportType.value === "loaned_equipment") {
           if (row.lifecycle?.state !== "emprestado") return false;
         } else if (selectedReportType.value === "monitors_inventory") {
-          if (row.category !== "monitor" && !(row.monitors && row.monitors.length > 0)) return false;
+          if (row.category !== "monitor") return false;
         } else if (selectedReportType.value === "mobile_fleet") {
           if (row.category !== "celular_mobile") return false;
         }

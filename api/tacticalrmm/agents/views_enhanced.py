@@ -4560,6 +4560,21 @@ def _apply_inventory_fields(asset: InventoryAsset, data: Dict[str, Any], actor: 
         asset.extra_data = ex
 
 
+def _find_duplicate_patrimonio(
+    client_id: int, patrimonio: str, exclude_pk: Optional[int] = None
+) -> Optional[InventoryAsset]:
+    pat = str(patrimonio or "").strip()
+    if not pat:
+        return None
+    qs = InventoryAsset.objects.filter(
+        site__client_id=client_id,
+        patrimonio__iexact=pat,
+    )
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    return qs.first()
+
+
 class FleetInventoryAssetsView(APIView):
     """
     GET  /agents/inventory-assets/  -> Consolidated fleet inventory (monitored agents + agentless active/passive network & CSV assets).
@@ -4712,6 +4727,15 @@ class FleetInventoryAssetsView(APIView):
                     "imported_by": request.user.username,
                 },
             )
+            if "patrimonio" in data and str(data.get("patrimonio") or "").strip():
+                dup = _find_duplicate_patrimonio(ag.site.client_id, str(data.get("patrimonio")), exclude_pk=tag.pk)
+                if dup is not None:
+                    return Response(
+                        {
+                            "error": f"O patrimônio '{dup.patrimonio}' já está cadastrado em '{dup.name}'. Cada patrimônio deve ser único para evitar duplicidades."
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
             was_agentless = _is_agentless_inventory_agent(ag, tag)
             tag.site = ag.site
             tag.name = ag.hostname
@@ -4769,6 +4793,15 @@ class FleetInventoryAssetsView(APIView):
         _apply_inventory_fields(asset, data, actor=request.user.username)
         if not asset.name:
             return Response({"error": "Informe o Nome / Identificação do equipamento."}, status=status.HTTP_400_BAD_REQUEST)
+        if asset.patrimonio:
+            dup = _find_duplicate_patrimonio(asset.site.client_id, asset.patrimonio, exclude_pk=asset.pk)
+            if dup is not None:
+                return Response(
+                    {
+                        "error": f"O patrimônio '{dup.patrimonio}' já está cadastrado em '{dup.name}'. Cada patrimônio deve ser único para evitar duplicidades."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         if asset.category not in INVENTORY_VALID_CATEGORIES or asset.category == "ativo_monitorado":
             inferred_cat, inferred_sub = _infer_inventory_category(
                 str(data.get("category") or ""),
@@ -4832,6 +4865,15 @@ class FleetInventoryAssetDetailView(APIView):
                 return Response({"error": "Sem permissão no site de destino."}, status=status.HTTP_403_FORBIDDEN)
             asset.site = new_site
         _apply_inventory_fields(asset, data, actor=request.user.username)
+        if asset.patrimonio:
+            dup = _find_duplicate_patrimonio(asset.site.client_id, asset.patrimonio, exclude_pk=asset.pk)
+            if dup is not None:
+                return Response(
+                    {
+                        "error": f"O patrimônio '{dup.patrimonio}' já está cadastrado em '{dup.name}'. Cada patrimônio deve ser único para evitar duplicidades."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         asset.imported_by = request.user.username
         asset.save()
 
@@ -5135,7 +5177,16 @@ class AgentInventoryTagView(APIView):
         was_agentless = _is_agentless_inventory_agent(ag, tag)
         tag.site = ag.site
         tag.name = ag.hostname
-        _apply_inventory_fields(tag, data)
+        _apply_inventory_fields(tag, data, actor=request.user.username)
+        if tag.patrimonio:
+            dup = _find_duplicate_patrimonio(ag.site.client_id, tag.patrimonio, exclude_pk=tag.pk)
+            if dup is not None:
+                return Response(
+                    {
+                        "error": f"O patrimônio '{dup.patrimonio}' já está cadastrado em '{dup.name}'. Cada patrimônio deve ser único para evitar duplicidades."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         if not tag.category or tag.category not in INVENTORY_VALID_CATEGORIES:
             tag.category = "estacao_sem_agente" if was_agentless else "ativo_monitorado"
         if not was_agentless:

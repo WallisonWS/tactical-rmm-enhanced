@@ -25,6 +25,7 @@ from agents.inventory_mobile import (
 )
 from agents.inventory_monitors import (
     auto_fill_sectors_for_agents,
+    deduplicate_inventory_assets,
     scan_agents_monitors_parallel,
 )
 from agents.models import Agent, InventoryAsset
@@ -844,3 +845,66 @@ class EquipmentLifecycleActionView(APIView):
                 "lifecycle": _compute_lifecycle_info(asset.category, asset.status or "ativo", ex),
             }
         )
+
+
+class FleetDeduplicateInventoryView(APIView):
+    """
+    POST /agents/inventory-assets/deduplicate/
+    Safely audits and removes duplicate monitor records and redundant agentless PC records
+    (preserving Patrimonio, Sector, Responsible, Maintenance/Loan state & History).
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request) -> Response:
+        if not _has_perm(request, "can_edit_agent"):
+            return Response(
+                {"error": "Permissão insuficiente para deduplicar inventário."},
+                status=http_status.HTTP_403_FORBIDDEN,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        site_id = data.get("site_id")
+        client_id = data.get("client_id")
+
+        agents_qs = (
+            Agent.objects.filter_by_role(request.user)
+            .select_related("site__client", "inventory_record")
+            .defer("services", "disks")
+        )
+        site_ids: Optional[List[int]] = None
+        client_ids: Optional[List[int]] = None
+
+        if site_id:
+            if not _has_perm_on_site(request.user, int(site_id)):
+                return Response({"error": "Sem permissão nesta unidade."}, status=http_status.HTTP_403_FORBIDDEN)
+            site_ids = [int(site_id)]
+            agents_qs = agents_qs.filter(site_id=int(site_id))
+        elif client_id:
+            client_ids = [int(client_id)]
+            agents_qs = agents_qs.filter(site__client_id=int(client_id))
+        else:
+            allowed_sites = list(Site.objects.filter_by_role(request.user).values_list("pk", flat=True))
+            site_ids = allowed_sites
+
+        res = deduplicate_inventory_assets(
+            client_ids=client_ids,
+            site_ids=site_ids,
+            agents_list=list(agents_qs),
+            username=request.user.username,
+            merge_agentless_pcs=True,
+        )
+
+        with suppress(Exception):
+            AuditLog.objects.create(
+                username=request.user.username,
+                object_type=AuditObjType.AGENT,
+                action=AuditActionType.BULK_ACTION,
+                message=(
+                    f"{request.user.username} executou limpeza de duplicados no inventário: "
+                    f"{res['monitors_merged']} monitor(es) e {res['agentless_merged']} estação(ões) sem agente unificados"
+                ),
+                after_value=res,
+            )
+
+        return Response({"status": "ok", **res, "timestamp": djangotime.now().isoformat()})

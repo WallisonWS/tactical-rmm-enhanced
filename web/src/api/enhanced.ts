@@ -1605,6 +1605,7 @@ export async function scanFleetMonitors(payload: {
   monitors_updated: number;
   monitors_moved: number;
   monitors_disconnected: number;
+  duplicates_removed?: number;
 }> {
   const { data } = await axios.post("/agents/inventory-assets/scan-monitors/", payload, {
     timeout: 180000,
@@ -1637,6 +1638,19 @@ export async function autoFillInventorySectors(payload: {
   skipped: number;
 }> {
   const { data } = await axios.post("/agents/inventory-assets/auto-fill-sectors/", payload, adRequestConfig);
+  return data;
+}
+
+export async function deduplicateInventoryAssets(payload: {
+  site_id?: number | null;
+  client_id?: number | null;
+} = {}): Promise<{
+  status: string;
+  monitors_merged: number;
+  agentless_merged: number;
+  total_removed: number;
+}> {
+  const { data } = await axios.post("/agents/inventory-assets/deduplicate/", payload, adRequestConfig);
   return data;
 }
 

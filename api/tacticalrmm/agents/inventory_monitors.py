@@ -1107,6 +1107,30 @@ def sync_agent_monitors_to_inventory(
             cand_ex = cand.extra_data if isinstance(cand.extra_data, dict) else {}
             if str(cand_ex.get("linked_agent_id") or "") == ag.agent_id:
                 mon_asset = cand
+        # Priority 4 (Anti-Duplicate Port/Driver Change Guard on Same PC):
+        # - A laptop can NEVER have 2 built-in panels -> reuse existing internal screen on this PC
+        # - An external monitor without unique serial match (e.g. HDMI->DP switch or VGA) -> reuse unmatched same-model monitor on this PC
+        if mon_asset is None:
+            for cand in previously_on_this_pc:
+                if cand.pk in matched_pks:
+                    continue
+                cand_ex = cand.extra_data if isinstance(cand.extra_data, dict) else {}
+                cand_int = bool(cand_ex.get("is_internal"))
+                if is_int and cand_int:
+                    mon_asset = cand
+                    break
+                if (not is_int) and (not cand_int):
+                    cand_mfg = str(cand_ex.get("mfg_code") or "").strip().upper()
+                    cand_prod = str(cand_ex.get("product_code") or "").strip().upper()
+                    if disp.get("mfg_code") and disp.get("product_code") and cand_mfg == disp["mfg_code"] and cand_prod == disp["product_code"]:
+                        mon_asset = cand
+                        break
+                    if (
+                        (cand.manufacturer or "").strip().lower() == disp["manufacturer"].strip().lower()
+                        and (cand.model_name or "").strip().lower() == disp["model"].strip().lower()
+                    ):
+                        mon_asset = cand
+                        break
 
         is_new = mon_asset is None
         if mon_asset is None:
@@ -1342,6 +1366,19 @@ def scan_agents_monitors_parallel(
                 }
             )
 
+    # Automatically deduplicate monitors across touched clients so zero duplicates ever accumulate
+    touched_clients = sorted({ag.site.client_id for ag, ok, _d, _e in raw_results if ok})
+    dedup_res = (
+        deduplicate_inventory_assets(
+            client_ids=touched_clients,
+            username=username,
+            shared_serials=shared_serials,
+            merge_agentless_pcs=False,
+        )
+        if touched_clients
+        else {"monitors_merged": 0, "agentless_merged": 0, "total_removed": 0}
+    )
+
     return {
         "total_agents_eligible": len(online_win),
         "scanned_ok": ok_count,
@@ -1351,8 +1388,256 @@ def scan_agents_monitors_parallel(
         "monitors_updated": total_updated,
         "monitors_moved": total_moved,
         "monitors_disconnected": total_disconnected,
+        "duplicates_removed": dedup_res["monitors_merged"],
         "shared_serials_isolated": len(shared_serials),
         "details": details,
+    }
+
+
+def _winner_score(asset: InventoryAsset) -> Tuple[int, int, int, int, float]:
+    """Higher score wins when merging duplicate inventory records (never lose Patrimonio or active Loan/Maintenance!)."""
+    has_pat = 1 if (asset.patrimonio or "").strip() else 0
+    ex = asset.extra_data if isinstance(asset.extra_data, dict) else {}
+    lc_state = str((ex.get("lifecycle") or {}).get("state") or "").lower()
+    in_lc = 1 if (asset.status in ("manutencao", "emprestado") or lc_state in ("manutencao", "emprestado")) else 0
+    is_active = 1 if (asset.status or "ativo") == "ativo" else 0
+    has_serial = 1 if _clean_serial(asset.serial_number) else 0
+    ts = asset.updated_at.timestamp() if asset.updated_at else 0.0
+    return (has_pat, in_lc, is_active, has_serial, ts)
+
+
+def _merge_loser_into_winner(winner: InventoryAsset, loser: InventoryAsset, username: str) -> None:
+    """Copies any non-empty metadata (patrimonio, sector, responsible, notes, lifecycle, history) from loser into winner."""
+    changed = False
+    if not (winner.patrimonio or "").strip() and (loser.patrimonio or "").strip():
+        winner.patrimonio = loser.patrimonio
+        changed = True
+    if not (winner.sector_location or "").strip() and (loser.sector_location or "").strip():
+        winner.sector_location = loser.sector_location
+        changed = True
+    if not _clean_username(winner.responsible) and _clean_username(loser.responsible):
+        winner.responsible = _clean_username(loser.responsible)
+        changed = True
+    if not (winner.notes or "").strip() and (loser.notes or "").strip():
+        winner.notes = loser.notes
+        changed = True
+    if not _clean_serial(winner.serial_number) and _clean_serial(loser.serial_number):
+        winner.serial_number = _clean_serial(loser.serial_number)
+        changed = True
+
+    w_ex = dict(winner.extra_data or {})
+    l_ex = dict(loser.extra_data or {})
+
+    # Merge movement history chronologically without duplicates
+    w_mh = list(w_ex.get("movement_history") or [])
+    l_mh = list(l_ex.get("movement_history") or [])
+    if l_mh:
+        seen_ev = {(str(e.get("at") or ""), str(e.get("event") or "")) for e in w_mh if isinstance(e, dict)}
+        for ev in l_mh:
+            if isinstance(ev, dict):
+                key = (str(ev.get("at") or ""), str(ev.get("event") or ""))
+                if key not in seen_ev:
+                    w_mh.append(ev)
+                    seen_ev.add(key)
+        w_mh.sort(key=lambda e: str(e.get("at") or ""), reverse=True)
+        w_ex["movement_history"] = w_mh[:30]
+        changed = True
+
+    # Preserve active maintenance / loan if loser had it and winner didn't
+    w_lc = dict(w_ex.get("lifecycle") or {})
+    l_lc = dict(l_ex.get("lifecycle") or {})
+    if l_lc.get("state") in ("manutencao", "emprestado") and w_lc.get("state") not in ("manutencao", "emprestado"):
+        w_ex["lifecycle"] = l_lc
+        winner.status = str(l_lc.get("state"))
+        changed = True
+    l_lh = list(l_ex.get("lifecycle_history") or [])
+    if l_lh:
+        w_lh = list(w_ex.get("lifecycle_history") or [])
+        seen_lh = {(str(e.get("at") or ""), str(e.get("action") or "")) for e in w_lh if isinstance(e, dict)}
+        for ev in l_lh:
+            if isinstance(ev, dict):
+                key = (str(ev.get("at") or ""), str(ev.get("action") or ""))
+                if key not in seen_lh:
+                    w_lh.append(ev)
+                    seen_lh.add(key)
+        w_lh.sort(key=lambda e: str(e.get("at") or ""), reverse=True)
+        w_ex["lifecycle_history"] = w_lh[:60]
+        changed = True
+
+    if changed:
+        winner.extra_data = w_ex
+        winner.imported_by = username
+        winner.save()
+
+
+def deduplicate_inventory_assets(
+    client_ids: Optional[List[int]] = None,
+    site_ids: Optional[List[int]] = None,
+    agents_list: Optional[List[Agent]] = None,
+    username: str = "system",
+    shared_serials: Optional[set] = None,
+    merge_agentless_pcs: bool = True,
+) -> Dict[str, Any]:
+    """
+    Safely merges and removes duplicate InventoryAsset records WITHOUT ever losing
+    Patrimonio, Maintenance/Loan records, Sector, Responsible or History:
+      1) Duplicate monitors (same internal laptop screen, same PC + instance, same verified unique serial,
+         or stale disconnected ghost copy of an active monitor on the same PC).
+      2) Optionally, stale agentless 'estacao_sem_agente' records that now match a live Tactical Agent.
+    """
+    mon_qs = InventoryAsset.objects.filter(category="monitor", agent__isnull=True).select_related("site__client")
+    if site_ids:
+        mon_qs = mon_qs.filter(site_id__in=site_ids)
+    elif client_ids:
+        mon_qs = mon_qs.filter(site__client_id__in=client_ids)
+
+    monitors = list(mon_qs)
+    shared_set = {s.upper() for s in (shared_serials or set())}
+
+    # Detect serials currently flagged as shared or shared across active monitors on 2+ different PCs
+    sn_to_pcs: Dict[str, set] = {}
+    for m in monitors:
+        ex = m.extra_data if isinstance(m.extra_data, dict) else {}
+        if ex.get("is_internal"):
+            continue
+        sn = _clean_serial(m.serial_number).upper()
+        if not sn:
+            continue
+        if ex.get("serial_is_shared"):
+            shared_set.add(sn)
+            continue
+        pc_id = str(ex.get("linked_agent_id") or "")
+        if pc_id and (m.status or "ativo") == "ativo":
+            sn_to_pcs.setdefault(sn, set()).add(pc_id)
+    for sn, pcs in sn_to_pcs.items():
+        if len(pcs) > 1:
+            shared_set.add(sn)
+
+    deleted_pks: set = set()
+    monitors_merged = 0
+
+    def _merge_groups(groups: Dict[Tuple[Any, ...], List[InventoryAsset]]) -> int:
+        removed_here = 0
+        for grp in groups.values():
+            alive = [m for m in grp if m.pk not in deleted_pks]
+            if len(alive) <= 1:
+                continue
+            alive.sort(key=_winner_score, reverse=True)
+            winner = alive[0]
+            for loser in alive[1:]:
+                _merge_loser_into_winner(winner, loser, username)
+                loser.delete()
+                deleted_pks.add(loser.pk)
+                removed_here += 1
+        return removed_here
+
+    # Pass 1: Max 1 internal notebook panel per PC
+    g_internal: Dict[Tuple[Any, ...], List[InventoryAsset]] = {}
+    for m in monitors:
+        ex = m.extra_data if isinstance(m.extra_data, dict) else {}
+        pc_id = str(ex.get("linked_agent_id") or "").strip()
+        if pc_id and ex.get("is_internal"):
+            g_internal.setdefault((m.site.client_id, pc_id, "INTERNAL"), []).append(m)
+    monitors_merged += _merge_groups(g_internal)
+
+    # Pass 2: Max 1 monitor per (PC, Windows Registry Display Instance)
+    g_inst: Dict[Tuple[Any, ...], List[InventoryAsset]] = {}
+    for m in monitors:
+        if m.pk in deleted_pks:
+            continue
+        ex = m.extra_data if isinstance(m.extra_data, dict) else {}
+        pc_id = str(ex.get("linked_agent_id") or "").strip()
+        inst_raw = str(ex.get("reg_instance") or ex.get("instance") or "").strip().upper()
+        inst_base = re.sub(r"_\d+$", "", inst_raw)
+        if pc_id and inst_base:
+            g_inst.setdefault((m.site.client_id, pc_id, inst_base), []).append(m)
+    monitors_merged += _merge_groups(g_inst)
+
+    # Pass 3: Max 1 monitor per verified unique hardware serial within the same client
+    g_serial: Dict[Tuple[Any, ...], List[InventoryAsset]] = {}
+    for m in monitors:
+        if m.pk in deleted_pks:
+            continue
+        ex = m.extra_data if isinstance(m.extra_data, dict) else {}
+        if ex.get("is_internal"):
+            continue
+        sn = _clean_serial(m.serial_number).upper()
+        if sn and sn not in shared_set:
+            g_serial.setdefault((m.site.client_id, sn), []).append(m)
+    monitors_merged += _merge_groups(g_serial)
+
+    # Pass 4: Stale disconnected ghost copy of an active monitor with identical model on the SAME PC
+    g_ghost: Dict[Tuple[Any, ...], List[InventoryAsset]] = {}
+    for m in monitors:
+        if m.pk in deleted_pks:
+            continue
+        ex = m.extra_data if isinstance(m.extra_data, dict) else {}
+        pc_id = str(ex.get("linked_agent_id") or "").strip()
+        if not pc_id:
+            continue
+        key = (
+            m.site.client_id,
+            pc_id,
+            (m.manufacturer or "").strip().lower(),
+            (m.model_name or "").strip().lower(),
+        )
+        g_ghost.setdefault(key, []).append(m)
+    for grp in g_ghost.values():
+        alive = [m for m in grp if m.pk not in deleted_pks]
+        if len(alive) <= 1:
+            continue
+        active_ones = [m for m in alive if (m.status or "ativo") != "desconectado"]
+        ghost_ones = [m for m in alive if (m.status or "") == "desconectado"]
+        if active_ones and ghost_ones:
+            active_ones.sort(key=_winner_score, reverse=True)
+            winner = active_ones[0]
+            for ghost in ghost_ones:
+                _merge_loser_into_winner(winner, ghost, username)
+                ghost.delete()
+                deleted_pks.add(ghost.pk)
+                monitors_merged += 1
+
+    # Pass 5 (Optional): Merge redundant agentless 'estacao_sem_agente' records that now have a live Tactical Agent
+    agentless_merged = 0
+    if merge_agentless_pcs and agents_list is not None:
+        from agents.views_enhanced import _build_agent_match_lookup, _is_agentless_inventory_agent
+
+        real_agents = [a for a in agents_list if not _is_agentless_inventory_agent(a, getattr(a, "inventory_record", None))]
+        lookup = _build_agent_match_lookup(real_agents)
+        st_qs = InventoryAsset.objects.filter(category="estacao_sem_agente", agent__isnull=True).select_related("site__client")
+        if site_ids:
+            st_qs = st_qs.filter(site_id__in=site_ids)
+        elif client_ids:
+            st_qs = st_qs.filter(site__client_id__in=client_ids)
+
+        for st_asset in list(st_qs):
+            ip_clean = (st_asset.ip_address or "").strip()
+            name_up = (st_asset.name or "").strip().upper()
+            matched_ag: Optional[Agent] = None
+            if ip_clean:
+                matched_ag = lookup.get(f"ip:{ip_clean}")
+            if matched_ag is None and name_up:
+                matched_ag = lookup.get(f"host:{name_up}") or lookup.get(f"host:{name_up.split('.')[0]}")
+            if matched_ag is None or matched_ag.site.client_id != st_asset.site.client_id:
+                continue
+            tag, _ = InventoryAsset.objects.get_or_create(
+                agent=matched_ag,
+                defaults={
+                    "site": matched_ag.site,
+                    "category": "ativo_monitorado",
+                    "name": matched_ag.hostname,
+                    "source": "agent_sync",
+                    "imported_by": username,
+                },
+            )
+            _merge_loser_into_winner(tag, st_asset, username)
+            st_asset.delete()
+            agentless_merged += 1
+
+    return {
+        "monitors_merged": monitors_merged,
+        "agentless_merged": agentless_merged,
+        "total_removed": monitors_merged + agentless_merged,
     }
 
 
