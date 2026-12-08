@@ -98,6 +98,16 @@ def get_mobile_enroll_token_info(token: str) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
+def mark_mobile_enroll_token_registered(token: str, asset_id: int) -> None:
+    if not token:
+        return
+    key = _enroll_key(token.strip())
+    data = cache.get(key)
+    if isinstance(data, dict):
+        data["registered_asset_id"] = int(asset_id)
+        cache.set(key, data, timeout=MOBILE_ENROLL_TTL)
+
+
 def _is_private_lan_ip(ip_str: str) -> bool:
     raw = str(ip_str or "").strip()
     if not raw:

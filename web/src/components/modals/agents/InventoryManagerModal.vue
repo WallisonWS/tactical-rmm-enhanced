@@ -2350,7 +2350,7 @@ async function runDeduplicateInventory() {
       notifySuccess("Auditoria concluída: nenhum item duplicado encontrado — inventário 100% limpo!");
     } else {
       notifySuccess(
-        `Limpeza concluída: ${res.monitors_merged} monitor(es) e ${res.agentless_merged} estação(ões) redundante(s) unificado(s) preservando patrimônio e histórico!`,
+        `Limpeza concluída: ${res.monitors_merged} monitor(es), ${res.mobiles_merged || 0} celular(es) e ${res.agentless_merged} estação(ões) redundante(s) unificado(s) preservando patrimônio e histórico!`,
       );
     }
     await loadInventory();

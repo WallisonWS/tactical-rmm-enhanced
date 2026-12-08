@@ -1647,6 +1647,7 @@ export async function deduplicateInventoryAssets(payload: {
 } = {}): Promise<{
   status: string;
   monitors_merged: number;
+  mobiles_merged?: number;
   agentless_merged: number;
   total_removed: number;
 }> {

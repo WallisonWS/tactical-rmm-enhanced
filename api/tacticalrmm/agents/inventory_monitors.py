@@ -1634,10 +1634,60 @@ def deduplicate_inventory_assets(
             st_asset.delete()
             agentless_merged += 1
 
+    # Pass 6: Deduplicate mobile devices (celular_mobile) by device_uid, IMEI, MAC, Patrimonio or Phone Number
+    mobiles_merged = 0
+    mob_qs = InventoryAsset.objects.filter(category="celular_mobile", agent__isnull=True).select_related("site__client")
+    if site_ids:
+        mob_qs = mob_qs.filter(site_id__in=site_ids)
+    elif client_ids:
+        mob_qs = mob_qs.filter(site__client_id__in=client_ids)
+    mob_list = list(mob_qs)
+    mob_deleted: set = set()
+
+    def _merge_mob_groups(groups: Dict[Tuple[Any, ...], List[InventoryAsset]]) -> int:
+        removed_m = 0
+        for grp in groups.values():
+            alive = [m for m in grp if m.pk not in mob_deleted]
+            if len(alive) <= 1:
+                continue
+            alive.sort(key=_winner_score, reverse=True)
+            winner = alive[0]
+            for loser in alive[1:]:
+                _merge_loser_into_winner(winner, loser, username)
+                loser.delete()
+                mob_deleted.add(loser.pk)
+                removed_m += 1
+        return removed_m
+
+    g_mob_uid: Dict[Tuple[Any, ...], List[InventoryAsset]] = {}
+    g_mob_imei: Dict[Tuple[Any, ...], List[InventoryAsset]] = {}
+    g_mob_mac: Dict[Tuple[Any, ...], List[InventoryAsset]] = {}
+    g_mob_pat: Dict[Tuple[Any, ...], List[InventoryAsset]] = {}
+    for mb in mob_list:
+        ex = mb.extra_data if isinstance(mb.extra_data, dict) else {}
+        duid = str(ex.get("device_uid") or "").strip()
+        if duid:
+            g_mob_uid.setdefault((mb.site.client_id, duid), []).append(mb)
+        imei_d = "".join(ch for ch in str(ex.get("imei") or "") if ch.isdigit())
+        if len(imei_d) >= 8:
+            g_mob_imei.setdefault((mb.site.client_id, imei_d), []).append(mb)
+        mac_u = (mb.mac_address or "").strip().upper().replace("-", ":")
+        if len(mac_u) >= 12 and mac_u not in ("00:00:00:00:00:00", "02:00:00:00:00:00"):
+            g_mob_mac.setdefault((mb.site.client_id, mac_u), []).append(mb)
+        pat_u = (mb.patrimonio or "").strip().upper()
+        if pat_u:
+            g_mob_pat.setdefault((mb.site.client_id, pat_u), []).append(mb)
+
+    mobiles_merged += _merge_mob_groups(g_mob_uid)
+    mobiles_merged += _merge_mob_groups(g_mob_imei)
+    mobiles_merged += _merge_mob_groups(g_mob_mac)
+    mobiles_merged += _merge_mob_groups(g_mob_pat)
+
     return {
         "monitors_merged": monitors_merged,
+        "mobiles_merged": mobiles_merged,
         "agentless_merged": agentless_merged,
-        "total_removed": monitors_merged + agentless_merged,
+        "total_removed": monitors_merged + mobiles_merged + agentless_merged,
     }
 
 

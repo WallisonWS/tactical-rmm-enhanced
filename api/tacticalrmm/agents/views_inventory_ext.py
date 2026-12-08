@@ -19,6 +19,7 @@ from agents.inventory_mobile import (
     compute_mobile_presence,
     create_mobile_enroll_token,
     get_mobile_enroll_token_info,
+    mark_mobile_enroll_token_registered,
     process_mobile_checkin,
     resolve_mobile_apk_path,
     scan_site_mobile_lan_presence,
@@ -249,13 +250,43 @@ class MobileInstallerView(APIView):
                 unit_lat = float(data["unit_lat"])
                 unit_lng = float(data["unit_lng"])
 
+        resolved_asset_id = data.get("asset_id") or None
+        pat_clean = str(data.get("patrimonio") or "").strip()
+        imei_clean = "".join(ch for ch in str(data.get("imei") or "") if ch.isdigit())
+        phone_clean = "".join(ch for ch in str(data.get("phone_number") or "") if ch.isdigit())
+        if not resolved_asset_id:
+            existing_mob = None
+            mob_qs = InventoryAsset.objects.filter(
+                site__client_id=site.client_id,
+                category="celular_mobile",
+                agent__isnull=True,
+            )
+            if pat_clean:
+                existing_mob = mob_qs.filter(patrimonio__iexact=pat_clean).first()
+            if existing_mob is None and len(imei_clean) >= 8:
+                for cand in mob_qs:
+                    c_ex = cand.extra_data if isinstance(cand.extra_data, dict) else {}
+                    c_imei = "".join(ch for ch in str(c_ex.get("imei") or cand.serial_number or "") if ch.isdigit())
+                    if c_imei and c_imei == imei_clean:
+                        existing_mob = cand
+                        break
+            if existing_mob is None and len(phone_clean) >= 8:
+                for cand in mob_qs:
+                    c_ex = cand.extra_data if isinstance(cand.extra_data, dict) else {}
+                    c_ph = "".join(ch for ch in str(c_ex.get("phone_number") or "") if ch.isdigit())
+                    if c_ph and c_ph == phone_clean:
+                        existing_mob = cand
+                        break
+            if existing_mob is not None:
+                resolved_asset_id = existing_mob.pk
+
         token = create_mobile_enroll_token(
             site_id=site.pk,
             client_name=site.client.name,
             site_name=site.name,
             created_by=request.user.username,
-            asset_id=data.get("asset_id") or None,
-            patrimonio=str(data.get("patrimonio") or ""),
+            asset_id=resolved_asset_id,
+            patrimonio=pat_clean,
             device_label=str(data.get("device_label") or data.get("name") or ""),
             sector_location=str(data.get("sector_location") or ""),
             responsible=str(data.get("responsible") or ""),
@@ -315,16 +346,66 @@ class MobileAgentRegisterView(APIView):
         model = str(data.get("model_name") or "").strip()[:150]
         os_ver = str(data.get("operating_system") or "").strip()[:180]
         custom_name = str(data.get("device_label") or info.get("device_label") or "").strip()[:180]
+        pat_clean = str(info.get("patrimonio") or "").strip()
+        imei_raw = str(data.get("imei") or info.get("imei") or "").strip()[:60]
+        imei_digits = "".join(ch for ch in imei_raw if ch.isdigit())
+        phone_raw = str(data.get("phone_number") or info.get("phone_number") or "").strip()[:40]
+        phone_digits = "".join(ch for ch in phone_raw if ch.isdigit())
+        mac_clean = str(data.get("mac_address") or "").strip().upper().replace("-", ":")
 
+        # 6-tier client-wide anti-duplicate lookup so re-scanning a QR, switching PWA->APK,
+        # clearing browser cache, or double-tapping NEVER creates duplicate mobile records!
         asset = None
-        if info.get("asset_id"):
-            asset = InventoryAsset.objects.filter(pk=int(info["asset_id"]), category="celular_mobile").first()
-        if asset is None and device_uid:
-            asset = InventoryAsset.objects.filter(
-                site_id=site.pk,
+        client_mobs = list(
+            InventoryAsset.objects.filter(
+                site__client_id=site.client_id,
                 category="celular_mobile",
-                extra_data__device_uid=device_uid,
-            ).first()
+                agent__isnull=True,
+            )
+        )
+        # Priority 1: explicit asset_id or already registered on this exact QR token
+        target_pk = info.get("asset_id") or info.get("registered_asset_id")
+        if target_pk:
+            asset = next((m for m in client_mobs if m.pk == int(target_pk)), None)
+        # Priority 2: matching device_uid (same APK/browser installation across client)
+        if asset is None and device_uid:
+            asset = next(
+                (m for m in client_mobs if str((m.extra_data or {}).get("device_uid") or "").strip() == device_uid),
+                None,
+            )
+        # Priority 3: matching Patrimonio within client
+        if asset is None and pat_clean:
+            asset = next(
+                (m for m in client_mobs if (m.patrimonio or "").strip().lower() == pat_clean.lower()),
+                None,
+            )
+        # Priority 4: matching IMEI (digits-only >= 8)
+        if asset is None and len(imei_digits) >= 8:
+            for m in client_mobs:
+                m_ex = m.extra_data if isinstance(m.extra_data, dict) else {}
+                m_imei = "".join(ch for ch in str(m_ex.get("imei") or m.serial_number or "") if ch.isdigit())
+                if m_imei and m_imei == imei_digits:
+                    asset = m
+                    break
+        # Priority 5: matching Wi-Fi MAC address
+        if asset is None and len(mac_clean) >= 12 and mac_clean not in ("00:00:00:00:00:00", "02:00:00:00:00:00"):
+            asset = next(
+                (m for m in client_mobs if (m.mac_address or "").strip().upper().replace("-", ":") == mac_clean),
+                None,
+            )
+        # Priority 6: matching Phone Number (digits >= 8) or exact custom device label on same site
+        if asset is None and len(phone_digits) >= 8:
+            for m in client_mobs:
+                m_ex = m.extra_data if isinstance(m.extra_data, dict) else {}
+                m_ph = "".join(ch for ch in str(m_ex.get("phone_number") or "") if ch.isdigit())
+                if m_ph and m_ph == phone_digits:
+                    asset = m
+                    break
+        if asset is None and custom_name:
+            asset = next(
+                (m for m in client_mobs if m.site_id == site.pk and (m.name or "").strip().lower() == custom_name.lower()),
+                None,
+            )
 
         is_new = asset is None
         if asset is None:
@@ -334,27 +415,37 @@ class MobileAgentRegisterView(APIView):
                 category="celular_mobile",
                 asset_subtype="Smartphone Corporativo",
                 name=fallback_name[:255],
-                patrimonio=str(info.get("patrimonio") or "")[:100],
+                patrimonio=pat_clean[:100],
                 sector_location=str(info.get("sector_location") or "")[:255],
                 responsible=str(info.get("responsible") or "")[:255],
                 manufacturer=brand,
                 model_name=model,
                 operating_system=os_ver,
-                serial_number=str(data.get("serial_number") or info.get("imei") or device_uid)[:255],
+                serial_number=str(data.get("serial_number") or imei_raw or device_uid)[:255],
                 ip_address=str(data.get("local_ip") or client_ip)[:255],
+                mac_address=mac_clean[:100] if len(mac_clean) >= 12 else "",
                 status="ativo",
                 source=str(data.get("agent_kind") or "mobile_agent")[:64],
                 imported_by=str(info.get("created_by") or "TI")[:150],
             )
         else:
+            asset.site = site
             if custom_name:
                 asset.name = custom_name[:255]
-            if info.get("patrimonio") and not asset.patrimonio:
-                asset.patrimonio = str(info["patrimonio"])[:100]
+            if pat_clean and not asset.patrimonio:
+                asset.patrimonio = pat_clean[:100]
             if info.get("sector_location") and not asset.sector_location:
                 asset.sector_location = str(info["sector_location"])[:255]
             if info.get("responsible") and not asset.responsible:
                 asset.responsible = str(info["responsible"])[:255]
+            if brand and not asset.manufacturer:
+                asset.manufacturer = brand
+            if model and not asset.model_name:
+                asset.model_name = model
+            if os_ver:
+                asset.operating_system = os_ver
+            if len(mac_clean) >= 12 and mac_clean not in ("00:00:00:00:00:00", "02:00:00:00:00:00"):
+                asset.mac_address = mac_clean[:100]
 
         raw_mobile_token = secrets.token_urlsafe(32)
         ex = dict(asset.extra_data or {})
@@ -363,8 +454,8 @@ class MobileAgentRegisterView(APIView):
                 "mobile_enrolled": True,
                 "mobile_token_hash": _hash_token(raw_mobile_token),
                 "device_uid": device_uid,
-                "imei": str(data.get("imei") or info.get("imei") or ex.get("imei") or "").strip()[:60],
-                "phone_number": str(data.get("phone_number") or info.get("phone_number") or ex.get("phone_number") or "").strip()[:40],
+                "imei": str(imei_raw or ex.get("imei") or "").strip()[:60],
+                "phone_number": str(phone_raw or ex.get("phone_number") or "").strip()[:40],
                 "unit_wifi_ssids": info.get("unit_wifi_ssids") or ex.get("unit_wifi_ssids") or [],
                 "unit_lat": info.get("unit_lat") if info.get("unit_lat") is not None else ex.get("unit_lat"),
                 "unit_lng": info.get("unit_lng") if info.get("unit_lng") is not None else ex.get("unit_lng"),
@@ -376,6 +467,7 @@ class MobileAgentRegisterView(APIView):
         )
         asset.extra_data = ex
         asset.save()
+        mark_mobile_enroll_token_registered(enroll_token, asset.pk)
 
         presence = process_mobile_checkin(asset, data, client_ip=client_ip)
 
