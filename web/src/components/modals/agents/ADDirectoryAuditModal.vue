@@ -1,145 +1,183 @@
 <template>
-  <q-card style="width: 1220px; max-width: 97vw; max-height: 93vh" class="column no-wrap">
-    <q-bar class="bg-indigo-10 text-white">
-      <q-icon name="account_tree" class="q-mr-xs" />
-      <div class="text-weight-medium">
-        Auditoria Active Directory × Tactical RMM (Computadores Faltantes por Pasta / OU)
+  <q-card
+    class="trmm-ad-card column no-wrap"
+    :class="$q.dark.isActive ? 'trmm-ad-card--dark text-white' : 'trmm-ad-card--light text-dark'"
+  >
+    <!-- Executive Corporate Header -->
+    <div class="trmm-ad-header row items-center justify-between wrap q-px-md q-py-sm">
+      <div class="row items-center no-wrap" style="gap: 10px; min-width: 240px">
+        <div class="trmm-ad-hdr-badge">
+          <q-icon name="account_tree" size="22px" style="color: #99DDC8" />
+        </div>
+        <div>
+          <div class="row items-center wrap" style="gap: 8px">
+            <span class="text-subtitle1 text-weight-bold text-white" style="line-height: 1.2">
+              Auditoria Active Directory &times; Suporte CRD
+            </span>
+            <q-badge
+              v-if="report?.domain"
+              style="background: rgba(153, 221, 200, 0.18); color: #99DDC8; border: 1px solid rgba(153, 221, 200, 0.35); font-weight: 700"
+            >
+              {{ report.domain }}
+            </q-badge>
+          </div>
+          <div class="text-caption" style="color: rgba(226, 232, 240, 0.8); line-height: 1.2">
+            Encontre máquinas novas do AD, filtre por setor/OU e instale o agente remotamente sem sair do painel
+          </div>
+        </div>
       </div>
-      <q-space />
-      <q-btn dense flat icon="close" v-close-popup @click="$emit('close')" />
-    </q-bar>
 
-    <!-- Probe Selector + Quick Actions -->
-    <q-card-section class="q-py-sm q-px-md bg-grey-10 text-white border-bottom">
-      <div class="row items-center q-col-gutter-sm">
-        <div class="col-12 col-md-4">
+      <div class="row items-center wrap" style="gap: 6px">
+        <q-btn
+          dense
+          unelevated
+          no-caps
+          style="background: #659B5E; color: #ffffff; border-radius: 7px"
+          icon="refresh"
+          label="Atualizar AD"
+          class="q-px-sm"
+          :loading="loading"
+          @click="loadAudit()"
+        >
+          <q-tooltip>Consultar o Active Directory em tempo real</q-tooltip>
+        </q-btn>
+
+        <q-btn-dropdown
+          dense
+          outline
+          no-caps
+          color="teal-2"
+          icon="policy"
+          label="GPO / Scripts / DC"
+          class="q-px-xs"
+          style="border-radius: 7px"
+        >
+          <q-list dense style="min-width: 270px">
+            <q-item
+              clickable
+              v-close-popup
+              :disable="!selectedClient || !selectedSite || !selectedProbeId || publishingGpo"
+              @click="onPublishGpoFromProbe"
+            >
+              <q-item-section avatar style="min-width: 32px">
+                <q-icon name="publish" color="deep-purple-4" />
+              </q-item-section>
+              <q-item-section>
+                <q-item-label class="text-weight-medium">Publicar GPO no AD (Automático)</q-item-label>
+                <q-item-label caption>Publica no NETLOGON e vincula GPO na raiz</q-item-label>
+              </q-item-section>
+            </q-item>
+
+            <q-item
+              clickable
+              v-close-popup
+              :disable="!selectedClient || !selectedSite || downloadingDcScript"
+              @click="onDownloadAllInOneDcScript"
+            >
+              <q-item-section avatar style="min-width: 32px">
+                <q-icon name="terminal" color="amber-6" />
+              </q-item-section>
+              <q-item-section>
+                <q-item-label class="text-weight-medium">Script Completo DC (.ps1)</q-item-label>
+                <q-item-label caption>Executar como Admin direto no Controlador AD</q-item-label>
+              </q-item-section>
+            </q-item>
+
+            <q-item
+              clickable
+              v-close-popup
+              :disable="!selectedClient || !selectedSite || downloadingGpo"
+              @click="downloadFixedGpoScript"
+            >
+              <q-item-section avatar style="min-width: 32px">
+                <q-icon name="description" color="light-blue-4" />
+              </q-item-section>
+              <q-item-section>
+                <q-item-label class="text-weight-medium">Baixar Script GPO (.ps1)</q-item-label>
+                <q-item-label caption>Install-TacticalRMM.ps1 para Startup Script</q-item-label>
+              </q-item-section>
+            </q-item>
+
+            <q-separator />
+
+            <q-item clickable v-close-popup @click="showLdapOverride = !showLdapOverride">
+              <q-item-section avatar style="min-width: 32px">
+                <q-icon name="hub" color="teal-4" />
+              </q-item-section>
+              <q-item-section>
+                <q-item-label class="text-weight-medium">
+                  {{ showLdapOverride ? "Ocultar Conexão Direta DC" : "Conectar via IP do DC (LDAP)" }}
+                </q-item-label>
+                <q-item-label caption>Informar IP do servidor AD manualmente</q-item-label>
+              </q-item-section>
+            </q-item>
+          </q-list>
+        </q-btn-dropdown>
+
+        <q-btn
+          dense
+          unelevated
+          no-caps
+          style="background: #99DDC8; color: #1E332F; font-weight: 700; border-radius: 7px"
+          icon="download"
+          :label="`Excel (${filteredRows.length})`"
+          class="q-px-sm"
+          :disable="!filteredRows.length"
+          @click="exportCsv"
+        />
+
+        <q-btn dense flat round icon="close" color="white" v-close-popup @click="$emit('close')">
+          <q-tooltip>Fechar</q-tooltip>
+        </q-btn>
+      </div>
+    </div>
+    <div style="height: 3px; flex: 0 0 auto; background: linear-gradient(90deg, #99DDC8 0%, #95BF74 50%, #659B5E 100%)" />
+
+    <!-- Optional Direct DC / LDAP Override Panel -->
+    <div
+      v-if="showLdapOverride"
+      class="q-px-md q-py-xs"
+      :class="$q.dark.isActive ? 'bg-grey-10' : 'bg-grey-2'"
+      style="flex: 0 0 auto; border-bottom: 1px solid rgba(148, 163, 184, 0.2)"
+    >
+      <div class="row items-center q-col-gutter-xs">
+        <div class="col-12 col-sm-3">
           <q-select
             v-model="selectedProbeId"
             dense
             outlined
-            dark
             emit-value
             map-options
             :options="probeOptions"
-            label="Servidor / Agente para consultar o AD (LDAP)"
+            label="Agente de Consulta LDAP"
             @update:model-value="loadAudit"
           />
         </div>
-
-        <div class="col-12 col-md-8 row items-center justify-end q-gutter-xs">
-          <q-chip v-if="report" dense color="blue-grey-9" text-color="white" icon="dns">
-            Domínio: {{ report.domain || "-" }} ({{ report.default_nc || "-" }})
-          </q-chip>
-          <q-btn
-            dense
-            unelevated
-            color="primary"
-            icon="refresh"
-            label="Consultar AD Agora"
-            :loading="loading"
-            @click="loadAudit()"
-          />
-          <q-btn
-            dense
-            outline
-            color="amber-4"
-            icon="hub"
-            :label="showLdapOverride ? 'Ocultar DC LDAP' : 'Conectar via IP do DC'"
-            @click="showLdapOverride = !showLdapOverride"
-          >
-            <q-tooltip>
-              Opcional: informe IP/FQDN do Controlador de Domínio + credencial caso o agente consultado esteja fora do AD
-            </q-tooltip>
-          </q-btn>
-          <q-btn
-            dense
-            outline
-            color="deep-purple-3"
-            icon="publish"
-            label="Publicar GPO no AD"
-            :loading="publishingGpo"
-            :disable="!selectedClient || !selectedSite || !selectedProbeId"
-            @click="onPublishGpoFromProbe"
-          >
-            <q-tooltip>
-              Publica binários + Install-TacticalRMM.ps1 no NETLOGON e cria/vincula a GPO na raiz do domínio para capturar máquinas desligadas e CN=Computers
-            </q-tooltip>
-          </q-btn>
-          <q-btn
-            dense
-            outline
-            color="orange-4"
-            icon="terminal"
-            label="Script Completo DC (.ps1)"
-            :loading="downloadingDcScript"
-            :disable="!selectedClient || !selectedSite"
-            @click="onDownloadAllInOneDcScript"
-          >
-            <q-tooltip>
-              Baixa script único para rodar como Admin direto no Controlador de Domínio: instala no DC, varre TODO o AD, faz Push paralelo e cria/vincula GPO na raiz
-            </q-tooltip>
-          </q-btn>
-          <q-btn
-            dense
-            outline
-            color="light-blue-4"
-            icon="policy"
-            label="GPO (.ps1)"
-            :loading="downloadingGpo"
-            :disable="!selectedClient || !selectedSite"
-            @click="downloadFixedGpoScript"
-          >
-            <q-tooltip>
-              Gera Install-TacticalRMM.ps1 corrigido para baixar diretamente do seu servidor RMM (-m gpoinstall) com log local
-            </q-tooltip>
-          </q-btn>
-          <q-btn
-            dense
-            outline
-            color="teal-3"
-            icon="download"
-            label="CSV"
-            :disable="!filteredRows.length"
-            @click="exportCsv"
-          />
-        </div>
-      </div>
-
-      <!-- Optional Direct DC / LDAP Override -->
-      <div v-if="showLdapOverride" class="row items-center q-col-gutter-sm q-mt-xs">
-        <div class="col-12 col-sm-4">
+        <div class="col-12 col-sm-3">
           <q-input
             v-model="ldapServer"
             dense
             outlined
-            dark
-            label="IP ou FQDN do Controlador AD (Opcional)"
-            placeholder="Ex: 10.0.0.10"
+            label="IP / FQDN do Controlador AD"
+            placeholder="Ex: 10.10.x.x"
           />
         </div>
-        <div class="col-6 col-sm-3">
-          <q-input
-            v-model="pushUsername"
-            dense
-            outlined
-            dark
-            label="Usuário AD (em memória)"
-            placeholder="DOMINIO\\Administrator"
-          />
+        <div class="col-6 col-sm-2">
+          <q-input v-model="pushUsername" dense outlined label="Usuário AD" placeholder="DOMINIO\\Admin" />
         </div>
-        <div class="col-6 col-sm-3">
+        <div class="col-6 col-sm-2">
           <q-input
             v-model="pushPassword"
             dense
             outlined
-            dark
             :type="showPassword ? 'text' : 'password'"
-            label="Senha AD (em memória)"
+            label="Senha AD"
           />
         </div>
         <div class="col-12 col-sm-2">
           <q-btn
             unelevated
+            no-caps
             color="amber-8"
             icon="search"
             label="Consultar DC"
@@ -149,205 +187,254 @@
           />
         </div>
       </div>
-    </q-card-section>
+    </div>
 
-    <q-card-section class="col scroll q-pa-md">
-      <!-- Error Banner -->
-      <q-banner v-if="errorMsg" rounded class="bg-negative text-white q-mb-md">
+    <!-- Error Banner -->
+    <div v-if="errorMsg" class="q-px-md q-pt-sm" style="flex: 0 0 auto">
+      <q-banner rounded dense class="bg-negative text-white">
         <template v-slot:avatar>
           <q-icon name="error_outline" />
         </template>
-        <div class="text-weight-medium">{{ errorMsg }}</div>
-        <div class="text-caption q-mt-xs">
-          Selecione acima um servidor AD online, preencha "Conectar via IP do DC", ou escolha o Cliente/Site abaixo e clique em "Script Completo DC (.ps1)" para rodar diretamente no Controlador de Domínio e puxar todas as máquinas:
-        </div>
-        <div class="row q-col-gutter-sm q-mt-sm">
-          <div class="col-12 col-sm-5">
-            <q-select
-              v-model="selectedClient"
-              dense
-              outlined
-              dark
-              :options="clientOptions"
-              label="Cliente de Destino"
-              @update:model-value="onClientChanged"
-            />
-          </div>
-          <div class="col-12 col-sm-5">
-            <q-select
-              v-model="selectedSite"
-              dense
-              outlined
-              dark
-              :options="siteOptions"
-              label="Site de Destino"
-            />
-          </div>
+        <div class="text-weight-bold">{{ errorMsg }}</div>
+        <div class="text-caption">
+          Selecione outro agente AD em "GPO / Scripts / DC → Conectar via IP do DC" ou baixe o Script Completo DC (.ps1).
         </div>
       </q-banner>
+    </div>
 
-      <!-- Initial Loading Skeleton -->
-      <div v-if="loading && !report" class="q-pa-xl text-center">
-        <q-spinner-gears size="48px" color="primary" />
-        <div class="text-subtitle2 q-mt-md">
-          Consultando árvore completa do Active Directory (RootDSE / OUs / Computers / CN)...
-        </div>
+    <!-- Initial Loading State -->
+    <div v-if="loading && !report" class="col flex flex-center column q-pa-xl">
+      <q-spinner-gears size="48px" style="color: #659B5E" />
+      <div class="text-subtitle2 q-mt-md">
+        Consultando árvore completa do Active Directory (OUs, Setores e Último Logon)...
       </div>
+    </div>
 
-      <template v-if="report">
-        <!-- Summary KPI Strip -->
-        <div class="row q-col-gutter-sm q-mb-sm">
-          <div class="col-6 col-sm-4 col-md">
-            <q-card flat bordered class="q-pa-xs text-center">
-              <div class="text-caption text-grey">Total no AD</div>
-              <div class="text-h6 text-weight-bold">{{ report.summary.total_ad }}</div>
-            </q-card>
-          </div>
-          <div class="col-6 col-sm-4 col-md">
-            <q-card flat bordered class="q-pa-xs text-center">
-              <div class="text-caption text-grey">Habilitados AD</div>
-              <div class="text-h6 text-weight-bold text-info">{{ report.summary.enabled_ad }}</div>
-            </q-card>
-          </div>
-          <div class="col-6 col-sm-4 col-md">
-            <q-card flat bordered class="q-pa-xs text-center">
-              <div class="text-caption text-grey">No Tactical (Online)</div>
-              <div class="text-h6 text-weight-bold text-positive">
-                {{ report.summary.online_in_tactical }}
+    <!-- Main Organized Content -->
+    <template v-if="report">
+      <!-- Top Controls Strip: KPIs + Smart Filters -->
+      <div
+        class="q-px-md q-pt-sm q-pb-xs"
+        :class="$q.dark.isActive ? 'trmm-ad-controls--dark' : 'trmm-ad-controls--light'"
+        style="flex: 0 0 auto"
+      >
+        <!-- 6 Clickable Executive KPI Cards -->
+        <div class="row q-col-gutter-xs q-mb-xs">
+          <div class="col-6 col-sm-4 col-md-2">
+            <div
+              class="trmm-ad-kpi cursor-pointer"
+              :class="[kpiCardClass, statusFilter === 'all' && activityFilter === 'all' ? 'trmm-ad-kpi--active' : '']"
+              @click="applyQuickPreset('all', 'all')"
+            >
+              <div class="trmm-ad-kpi-lbl">Total no AD</div>
+              <div class="row items-baseline justify-between">
+                <span class="trmm-ad-kpi-val">{{ report.summary.total_ad }}</span>
+                <span class="text-caption text-grey-5">{{ report.summary.enabled_ad }} ativos</span>
               </div>
-            </q-card>
+            </div>
           </div>
-          <div class="col-6 col-sm-4 col-md">
-            <q-card flat bordered class="q-pa-xs text-center">
-              <div class="text-caption text-grey">No Tactical (Offline)</div>
-              <div class="text-h6 text-weight-bold text-warning">
-                {{ report.summary.offline_in_tactical }}
+
+          <div class="col-6 col-sm-4 col-md-2">
+            <div
+              class="trmm-ad-kpi cursor-pointer"
+              :class="[kpiCardClass, statusFilter === 'present' ? 'trmm-ad-kpi--active' : '']"
+              @click="applyQuickPreset('present', 'all')"
+            >
+              <div class="trmm-ad-kpi-lbl">Já no Tactical</div>
+              <div class="row items-baseline justify-between">
+                <span class="trmm-ad-kpi-val text-positive">{{ report.summary.present_in_tactical }}</span>
+                <span class="text-caption text-grey-5">
+                  <span class="text-positive">{{ report.summary.online_in_tactical }} on</span> / {{ report.summary.offline_in_tactical }} off
+                </span>
               </div>
-            </q-card>
+            </div>
           </div>
-          <div class="col-6 col-sm-4 col-md">
-            <q-card flat bordered class="q-pa-xs text-center">
-              <div class="text-caption text-negative">Faltando no Tactical</div>
-              <div class="text-h6 text-weight-bold text-negative">
-                {{ report.summary.missing_enabled }}
+
+          <div class="col-6 col-sm-4 col-md-2">
+            <div
+              class="trmm-ad-kpi cursor-pointer"
+              :class="[kpiCardClass, statusFilter === 'missing' && activityFilter === 'active_90d' ? 'trmm-ad-kpi--active' : '']"
+              @click="applyQuickPreset('missing', 'active_90d')"
+            >
+              <div class="trmm-ad-kpi-lbl">Faltando Ativos (&le;90d)</div>
+              <div class="row items-baseline justify-between">
+                <span class="trmm-ad-kpi-val text-amber-5">{{ countMissingActive90d }}</span>
+                <span class="text-caption text-grey-5">prioridade</span>
               </div>
-            </q-card>
+            </div>
           </div>
-          <div class="col-6 col-sm-4 col-md">
-            <q-card flat bordered class="q-pa-xs text-center">
-              <div class="text-caption text-grey">Ativos (≤90d) Faltando</div>
-              <div class="text-h6 text-weight-bold text-deep-orange">
-                {{ report.summary.missing_active_90d }}
+
+          <div class="col-6 col-sm-4 col-md-2">
+            <div
+              class="trmm-ad-kpi cursor-pointer"
+              :class="[kpiCardClass, statusFilter === 'missing' && activityFilter === 'recent_7d' ? 'trmm-ad-kpi--active' : '']"
+              @click="applyQuickPreset('missing', 'recent_7d')"
+            >
+              <div class="trmm-ad-kpi-lbl">Novos / Recentes (&le;7d)</div>
+              <div class="row items-baseline justify-between">
+                <span class="trmm-ad-kpi-val" style="color: #99DDC8">{{ countMissingRecent7d }}</span>
+                <span class="text-caption text-grey-5">últimos 7 dias</span>
               </div>
-            </q-card>
+            </div>
+          </div>
+
+          <div class="col-6 col-sm-4 col-md-2">
+            <div
+              class="trmm-ad-kpi cursor-pointer"
+              :class="[kpiCardClass, statusFilter === 'missing' && activityFilter === 'stale_90d' ? 'trmm-ad-kpi--active' : '']"
+              @click="applyQuickPreset('missing', 'stale_90d')"
+            >
+              <div class="trmm-ad-kpi-lbl">Obsoletos AD (&gt;90d)</div>
+              <div class="row items-baseline justify-between">
+                <span class="trmm-ad-kpi-val text-grey-5">{{ countMissingStale90d }}</span>
+                <span class="text-caption text-grey-5">antigos</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="col-6 col-sm-4 col-md-2">
+            <div
+              class="trmm-ad-kpi cursor-pointer"
+              :class="[kpiCardClass, selectedFolder === 'Computers' ? 'trmm-ad-kpi--active' : '']"
+              @click="toggleComputersContainer"
+            >
+              <div class="trmm-ad-kpi-lbl">Pasta Computers (CN)</div>
+              <div class="row items-baseline justify-between">
+                <span class="trmm-ad-kpi-val text-orange-4">{{ report.summary.default_container_missing }}</span>
+                <span class="text-caption text-grey-5">sem GPO OU</span>
+              </div>
+            </div>
           </div>
         </div>
 
-        <!-- AD Diagnostics Warnings -->
-        <q-banner
-          v-for="(diag, idx) in report.diagnostics || []"
-          :key="idx"
-          dense
-          rounded
-          class="bg-amber-10 text-white q-mb-xs"
-        >
-          <template v-slot:avatar>
-            <q-icon name="info" />
-          </template>
-          <span class="text-caption">{{ diag }}</span>
-        </q-banner>
-
-        <!-- AD Folder Chips (OUs, Containers, Domain Root) -->
-        <div class="q-mt-sm q-mb-sm">
-          <div class="text-caption text-grey q-mb-xs">
-            Pastas / OUs encontradas no AD ({{ report.folder_summary.length }}) — clique para filtrar:
-          </div>
-          <div class="row items-center wrap q-gutter-xs">
-            <q-chip
-              clickable
-              dense
-              :color="selectedFolder === '__ALL__' ? 'primary' : 'grey-8'"
-              text-color="white"
-              @click="selectedFolder = '__ALL__'"
-            >
-              Todas as Pastas ({{ report.summary.total_ad }})
-            </q-chip>
-            <q-chip
-              v-for="f in report.folder_summary"
-              :key="f.folder"
-              clickable
-              dense
-              :color="selectedFolder === f.folder ? 'indigo-7' : f.missing_enabled > 0 ? 'deep-orange-9' : 'grey-8'"
-              text-color="white"
-              :icon="f.is_root_domain ? 'public' : f.is_default_container ? 'inventory_2' : 'folder'"
-              @click="selectedFolder = selectedFolder === f.folder ? '__ALL__' : f.folder"
-            >
-              {{ f.folder }}: {{ f.missing_enabled }} falt. / {{ f.total }} total
-              <q-tooltip>
-                Pasta: {{ f.folder }} | Faltando (habilitados): {{ f.missing_enabled }} | Presentes no Tactical: {{ f.in_tactical }} (Online: {{ f.online }}, Offline: {{ f.offline_or_overdue }})
-                <span v-if="f.is_default_container"> | Container padrão CN=Computers (GPO de OU não se aplica aqui)</span>
-                <span v-if="f.is_root_domain"> | Objetos diretamente na raiz do domínio</span>
-              </q-tooltip>
-            </q-chip>
-          </div>
-        </div>
-
-        <!-- Filter Controls -->
-        <div class="row items-center q-col-gutter-sm q-mb-sm">
-          <div class="col-12 col-md-4">
-            <q-btn-toggle
-              v-model="statusFilter"
-              dense
-              no-caps
-              spread
-              unelevated
-              toggle-color="primary"
-              :options="[
-                { label: `Faltando (${countMissingFilteredFolder})`, value: 'missing' },
-                { label: `Offline/Vencido`, value: 'offline' },
-                { label: `Todos (${report.computers.length})`, value: 'all' },
-              ]"
-            />
-          </div>
-          <div class="col-12 col-md-4 row items-center q-gutter-sm">
-            <q-checkbox v-model="onlyEnabled" dense label="Somente habilitados no AD" />
-            <q-checkbox v-model="onlyActive90d" dense label="Ativos ≤ 90 dias" />
-          </div>
-          <div class="col-12 col-md-4 row items-center justify-end q-gutter-xs">
-            <q-btn
-              v-if="allMissingFilteredRows.length"
-              dense
-              unelevated
-              color="deep-orange"
-              icon="done_all"
-              :label="`Puxar TODOS Faltantes (${allMissingFilteredRows.length})`"
-              :loading="pushLoading"
-              :disable="!selectedSite"
-              @click="runPushInstall(allMissingFilteredRows, false)"
-            >
-              <q-tooltip>
-                Envia instalação automática (WinRM + SMB/SchTasks + WMI DCOM) em lotes para TODOS os {{ allMissingFilteredRows.length }} computadores faltantes desta lista
-              </q-tooltip>
-            </q-btn>
-          </div>
-        </div>
-        <div class="row q-mb-sm">
-          <div class="col-12">
+        <!-- Clean Unified Filter Bar -->
+        <div class="row q-col-gutter-xs items-center">
+          <div class="col-12 col-sm-6 col-md-3">
             <q-input
               v-model="search"
               dense
               outlined
               clearable
-              placeholder="Buscar computador, pasta/OU, SO ou descrição..."
+              placeholder="Buscar PC (ex: RH, CRD-00...), setor, SO..."
             >
               <template v-slot:prepend>
-                <q-icon name="search" />
+                <q-icon name="search" color="primary" size="18px" />
               </template>
             </q-input>
           </div>
+
+          <div class="col-6 col-sm-3 col-md-2">
+            <q-select
+              v-model="statusFilter"
+              dense
+              outlined
+              emit-value
+              map-options
+              :options="statusFilterOptions"
+              label="Situação no Tactical"
+            />
+          </div>
+
+          <div class="col-6 col-sm-3 col-md-2">
+            <q-select
+              v-model="activityFilter"
+              dense
+              outlined
+              emit-value
+              map-options
+              :options="activityFilterOptions"
+              label="Atividade no AD"
+            />
+          </div>
+
+          <div class="col-6 col-sm-4 col-md-2">
+            <q-select
+              v-model="selectedFolder"
+              dense
+              outlined
+              emit-value
+              map-options
+              :options="folderSelectOptions"
+              label="Pasta Raiz (AD)"
+              @update:model-value="selectedSubOu = '__ALL__'"
+            />
+          </div>
+
+          <div class="col-6 col-sm-4 col-md-2">
+            <q-select
+              v-model="selectedSubOu"
+              dense
+              outlined
+              emit-value
+              map-options
+              :options="subOuSelectOptions"
+              label="Setor / Sub-OU"
+            />
+          </div>
+
+          <div class="col-12 col-sm-4 col-md-1 row items-center justify-end no-wrap" style="gap: 4px">
+            <q-checkbox v-model="onlyEnabled" dense size="sm" label="Ativos AD">
+              <q-tooltip>Ocultar contas de computador desativadas no Active Directory</q-tooltip>
+            </q-checkbox>
+          </div>
         </div>
 
-        <!-- Computers Table -->
+        <!-- Compact Context Info + Collapsible AD Diagnostics -->
+        <div class="row items-center justify-between wrap q-mt-xs" style="gap: 6px">
+          <div class="row items-center wrap" style="gap: 6px">
+            <span class="text-caption text-weight-medium" style="color: #99DDC8">
+              Exibindo <b>{{ filteredRows.length }}</b> computador(es) — ordenados pelos <b>mais recentes no AD primeiro</b>
+            </span>
+            <q-btn
+              v-if="hasActiveFilters"
+              dense
+              flat
+              no-caps
+              size="xs"
+              color="amber-4"
+              icon="filter_alt_off"
+              label="Limpar filtros"
+              @click="resetFilters"
+            />
+          </div>
+
+          <div class="row items-center wrap" style="gap: 6px">
+            <q-btn
+              v-if="report.diagnostics && report.diagnostics.length"
+              dense
+              flat
+              no-caps
+              size="xs"
+              color="amber-4"
+              :icon="showDiagnostics ? 'expand_less' : 'info'"
+              :label="`${report.diagnostics.length} aviso(s) de GPO/AD`"
+              @click="showDiagnostics = !showDiagnostics"
+            />
+            <span class="text-caption text-grey-5">
+              Consulta via: <b>{{ report.probe_agent?.hostname || "—" }}</b>
+            </span>
+          </div>
+        </div>
+
+        <q-slide-transition>
+          <div v-if="showDiagnostics && report.diagnostics && report.diagnostics.length" class="q-mt-xs q-gutter-y-xs">
+            <div
+              v-for="(diag, idx) in report.diagnostics"
+              :key="idx"
+              class="q-px-sm q-py-xs text-caption"
+              style="border-radius: 6px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4)"
+            >
+              <q-icon name="info" color="amber-5" size="14px" class="q-mr-xs" />
+              {{ diag }}
+            </div>
+          </div>
+        </q-slide-transition>
+      </div>
+
+      <q-separator />
+
+      <!-- Single Sticky-Header Scrollable Table (Maximum Screen Height!) -->
+      <div class="col q-px-md q-py-xs overflow-hidden" style="flex: 1 1 0%; min-height: 0; display: flex; flex-direction: column">
         <q-table
           dense
           flat
@@ -357,228 +444,293 @@
           v-model:selected="selectedRows"
           :rows="filteredRows"
           :columns="columns"
-          :pagination="{ rowsPerPage: 15, sortBy: 'name', descending: false }"
-          no-data-label="Nenhum computador encontrado com os filtros atuais."
+          v-model:pagination="tablePagination"
+          :rows-per-page-options="[25, 50, 100, 0]"
+          rows-per-page-label="Linhas por página:"
+          no-data-label="Nenhum computador encontrado com os filtros selecionados. Tente mudar 'Atividade no AD' para 'Qualquer data'."
+          class="trmm-ad-table"
+          style="flex: 1 1 auto; min-height: 0; height: 100%"
         >
           <template v-slot:body-cell-name="props">
             <q-td :props="props">
-              <div class="text-weight-bold">
-                {{ props.row.name }}
-                <q-badge v-if="props.row.is_dc" color="purple-7" class="q-ml-xs">DC</q-badge>
-                <q-badge v-if="!props.row.enabled" color="grey-7" class="q-ml-xs">Desativado</q-badge>
+              <div class="row items-center no-wrap" style="gap: 5px">
+                <q-icon
+                  :name="props.row.is_dc ? 'dns' : 'computer'"
+                  size="15px"
+                  :color="props.row.sync_state === 'online' ? 'positive' : props.row.sync_state === 'missing' ? 'amber-5' : 'grey-5'"
+                />
+                <span class="text-weight-bold">{{ props.row.name }}</span>
+                <q-badge v-if="props.row.is_dc" color="purple-7" text-color="white" style="font-size: 9.5px">DC</q-badge>
+                <q-badge v-if="!props.row.enabled" color="grey-7" text-color="white" style="font-size: 9.5px">Desativado</q-badge>
+                <q-badge
+                  v-if="props.row.days_since_logon !== null && props.row.days_since_logon <= 7 && !props.row.in_tactical"
+                  style="background: #659B5E; color: #fff; font-size: 9.5px"
+                >
+                  NOVO / RECENTE
+                </q-badge>
               </div>
-              <div class="text-caption text-grey-5" v-if="props.row.dns_hostname">
+              <div v-if="props.row.dns_hostname && props.row.dns_hostname.toUpperCase() !== props.row.name.toUpperCase()" class="text-caption text-grey-5" style="font-size: 10.5px">
                 {{ props.row.dns_hostname }}
               </div>
             </q-td>
           </template>
 
           <template v-slot:body-cell-folder_path="props">
-            <q-td :props="props">
-              <div>{{ props.row.folder_path }}</div>
-              <q-badge
-                v-if="props.row.is_default_container"
-                color="amber-9"
-                text-color="black"
-                class="q-mt-xs"
-              >
-                Container CN (sem herança GPO OU)
-              </q-badge>
-              <q-badge
-                v-else-if="props.row.is_root_domain"
-                color="blue-grey-7"
-                class="q-mt-xs"
-              >
-                Raiz do Domínio
-              </q-badge>
+            <q-td :props="props" style="max-width: 280px; white-space: normal">
+              <div class="row items-center wrap" style="gap: 4px">
+                <span class="text-weight-medium">{{ formatCleanFolderPath(props.row.folder_path) }}</span>
+                <q-badge
+                  v-if="props.row.is_default_container"
+                  outline
+                  color="amber-6"
+                  style="font-size: 9.5px"
+                >
+                  CN=Computers
+                  <q-tooltip>Container padrão do AD: GPO vinculada apenas em OUs não aplica aqui</q-tooltip>
+                </q-badge>
+              </div>
             </q-td>
           </template>
 
           <template v-slot:body-cell-sync_state="props">
             <q-td :props="props">
-              <q-badge v-if="props.row.sync_state === 'missing'" color="negative">
+              <q-badge v-if="props.row.sync_state === 'missing'" color="deep-orange-8" text-color="white">
                 Faltando no Tactical
               </q-badge>
-              <q-badge v-else-if="props.row.sync_state === 'online'" color="positive">
+              <q-badge v-else-if="props.row.sync_state === 'online'" color="positive" text-color="white">
                 Online ({{ props.row.tactical_site || "Tactical" }})
               </q-badge>
-              <q-badge v-else color="warning" text-color="black">
+              <q-badge v-else color="amber-8" text-color="black">
                 {{ props.row.sync_state === "overdue" ? "Vencido" : "Offline" }} ({{ props.row.tactical_site || "Tactical" }})
               </q-badge>
             </q-td>
           </template>
 
+          <template v-slot:body-cell-operating_system="props">
+            <q-td :props="props">
+              <span class="text-caption">{{ props.row.operating_system || "—" }}</span>
+            </q-td>
+          </template>
+
           <template v-slot:body-cell-last_logon="props">
             <q-td :props="props">
-              <span v-if="props.row.last_logon">
-                {{ props.row.last_logon.slice(0, 10) }}
-                <span v-if="props.row.days_since_logon !== null" class="text-caption text-grey-5">
-                  ({{ props.row.days_since_logon }}d)
+              <template v-if="props.row.last_logon">
+                <q-badge
+                  :color="logonRecencyColor(props.row.days_since_logon)"
+                  :text-color="props.row.days_since_logon !== null && props.row.days_since_logon <= 90 && props.row.days_since_logon > 30 ? 'black' : 'white'"
+                  style="font-size: 10.5px"
+                >
+                  {{ formatLogonRecency(props.row.days_since_logon) }}
+                </q-badge>
+                <span class="text-caption text-grey-5 q-ml-xs" style="font-size: 10.5px">
+                  {{ formatBrDate(props.row.last_logon) }}
                 </span>
-              </span>
-              <span v-else class="text-grey-6">Nunca / N/D</span>
+              </template>
+              <span v-else class="text-caption text-grey-6">Sem logon</span>
             </q-td>
           </template>
 
           <template v-slot:body-cell-actions="props">
-            <q-td :props="props" class="text-right">
+            <q-td :props="props" class="text-right no-wrap">
               <q-btn
                 dense
                 size="sm"
                 unelevated
-                :color="props.row.in_tactical ? 'blue-grey-7' : 'deep-orange'"
+                no-caps
+                :style="props.row.in_tactical ? '' : 'background: #659B5E; color: #fff'"
+                :color="props.row.in_tactical ? 'blue-grey-7' : undefined"
                 icon="install_desktop"
-                :label="props.row.in_tactical ? 'Reparar' : 'Push'"
+                :label="props.row.in_tactical ? 'Reparar' : 'Instalar'"
+                class="q-px-sm"
                 :loading="pushLoading"
                 :disable="!selectedSite"
                 @click="runPushInstall([props.row], props.row.in_tactical)"
-              />
+              >
+                <q-tooltip>
+                  {{ props.row.in_tactical ? "Reinstalar / reparar agente remotamente" : `Instalar agente remotamente em ${props.row.name} (${selectedClient?.label || ""} / ${selectedSite?.label || ""})` }}
+                </q-tooltip>
+              </q-btn>
             </q-td>
           </template>
         </q-table>
+      </div>
 
-        <!-- Push Deploy Target Config Card -->
-        <q-card flat bordered class="q-mt-md">
-          <q-card-section class="q-pa-sm">
-            <div class="text-subtitle2 text-weight-bold flex items-center q-mb-xs">
-              <q-icon name="rocket_launch" color="deep-orange" class="q-mr-xs" />
-              Instalação Remota via AD Push (WinRM 5985 + Fallback SMB/RPC ADMIN$ + schtasks SYSTEM)
-            </div>
-            <div class="row q-col-gutter-sm items-center">
-              <div class="col-12 col-sm-6 col-md-3">
-                <q-select
-                  v-model="selectedClient"
-                  dense
-                  outlined
-                  :options="clientOptions"
-                  label="Cliente de Destino"
-                  @update:model-value="onClientChanged"
-                />
-              </div>
-              <div class="col-12 col-sm-6 col-md-3">
-                <q-select
-                  v-model="selectedSite"
-                  dense
-                  outlined
-                  :options="siteOptions"
-                  label="Site de Destino"
-                />
-              </div>
-              <div class="col-6 col-md-2">
-                <q-select
-                  v-model="agentType"
-                  dense
-                  outlined
-                  emit-value
-                  map-options
-                  :options="[
-                    { label: 'Auto (PC/Server)', value: 'both' },
-                    { label: 'Workstation', value: 'workstation' },
-                    { label: 'Server', value: 'server' },
-                  ]"
-                  label="Tipo de Agente"
-                />
-              </div>
-              <div class="col-6 col-md-2">
-                <q-input
-                  v-model="pushUsername"
-                  dense
-                  outlined
-                  label="Admin AD (Opcional)"
-                  placeholder="DOMINIO\\Administrator"
-                />
-              </div>
-              <div class="col-12 col-md-2">
-                <q-input
-                  v-model="pushPassword"
-                  dense
-                  outlined
-                  :type="showPassword ? 'text' : 'password'"
-                  label="Senha (em memória)"
-                >
-                  <template v-slot:append>
-                    <q-icon
-                      :name="showPassword ? 'visibility_off' : 'visibility'"
-                      class="cursor-pointer"
-                      @click="showPassword = !showPassword"
-                    />
-                  </template>
-                </q-input>
-              </div>
-            </div>
+      <q-separator />
 
-            <div class="row items-center justify-between q-mt-sm wrap q-gutter-xs">
-              <div class="row items-center wrap q-gutter-sm">
-                <q-checkbox v-model="bankingMode" dense label="Modo Banco em Estações (Pausar Mesh)" />
-                <q-checkbox v-model="enableRdp" dense label="Habilitar RDP" />
-                <q-checkbox v-model="enablePing" dense label="Habilitar Ping" />
-                <q-checkbox v-model="forceReinstall" dense label="Forçar reinstalação se já existir" />
-                <span class="text-caption text-grey-5">
-                  * Credenciais transitam somente em memória no Push e nunca são gravadas no banco.
-                </span>
-              </div>
-              <div class="row q-gutter-xs">
-                <q-btn
-                  outline
-                  color="amber-9"
-                  icon="select_all"
-                  :label="`Selecionar Faltantes (${allMissingFilteredRows.length})`"
-                  :disable="!allMissingFilteredRows.length || pushLoading"
-                  @click="selectAllMissing"
+      <!-- Compact Executive Push Deploy Footer Bar -->
+      <div
+        class="q-px-md q-py-xs"
+        :class="$q.dark.isActive ? 'bg-grey-10' : 'bg-white'"
+        style="flex: 0 0 auto"
+      >
+        <div class="row items-center q-col-gutter-xs">
+          <div class="col-6 col-sm-3 col-md-2">
+            <q-select
+              v-model="selectedClient"
+              dense
+              outlined
+              :options="clientOptions"
+              label="Cliente Destino"
+              @update:model-value="onClientChanged"
+            />
+          </div>
+          <div class="col-6 col-sm-3 col-md-2">
+            <q-select
+              v-model="selectedSite"
+              dense
+              outlined
+              :options="siteOptions"
+              label="Unidade / Site"
+            />
+          </div>
+          <div class="col-6 col-sm-3 col-md-2">
+            <q-input
+              v-model="pushUsername"
+              dense
+              outlined
+              label="Admin AD (Opcional)"
+              placeholder="CRD\\Administrador"
+            />
+          </div>
+          <div class="col-6 col-sm-3 col-md-2">
+            <q-input
+              v-model="pushPassword"
+              dense
+              outlined
+              :type="showPassword ? 'text' : 'password'"
+              label="Senha (em memória)"
+            >
+              <template v-slot:append>
+                <q-icon
+                  :name="showPassword ? 'visibility_off' : 'visibility'"
+                  class="cursor-pointer"
+                  size="16px"
+                  @click="showPassword = !showPassword"
                 />
-                <q-btn
-                  v-if="pushLoading"
-                  outline
-                  color="negative"
-                  icon="stop_circle"
-                  label="Parar Lote"
-                  @click="pushCancelled = true"
-                />
-                <q-btn
-                  unelevated
-                  color="deep-orange"
-                  icon="install_desktop"
-                  :label="`Push nos Selecionados (${selectedRows.length})`"
-                  :loading="pushLoading"
-                  :disable="!selectedRows.length || !selectedSite"
-                  @click="runPushInstall(selectedRows, forceReinstall)"
-                />
-              </div>
-            </div>
-
-            <div v-if="pushProgressMsg" class="text-caption text-amber q-mt-xs">
-              {{ pushProgressMsg }}
-            </div>
-          </q-card-section>
-        </q-card>
-
-        <!-- Push Deploy Results Table -->
-        <q-card v-if="pushResults.length" flat bordered class="q-mt-sm">
-          <q-card-section class="q-pa-sm">
-            <div class="text-subtitle2 text-weight-bold q-mb-xs">
-              Resultado do Último Push Remoto ({{ pushSucceeded }} sucesso / {{ pushResults.length }} enviados)
-            </div>
-            <q-table
+              </template>
+            </q-input>
+          </div>
+          <div class="col-12 col-md-4 row items-center justify-end wrap" style="gap: 6px">
+            <q-btn
               dense
               flat
-              bordered
-              row-key="hostname"
-              :rows="pushResults"
-              :columns="pushResultColumns"
-              :pagination="{ rowsPerPage: 10 }"
+              no-caps
+              size="sm"
+              color="grey-5"
+              icon="tune"
+              label="Opções"
             >
-              <template v-slot:body-cell-success="props">
-                <q-td :props="props">
-                  <q-badge :color="props.row.success ? 'positive' : 'negative'">
-                    {{ props.row.status }}
-                  </q-badge>
-                </q-td>
-              </template>
-            </q-table>
-          </q-card-section>
-        </q-card>
-      </template>
-    </q-card-section>
+              <q-menu>
+                <div class="q-pa-sm q-gutter-y-xs" style="min-width: 260px">
+                  <div class="text-caption text-weight-bold text-grey-5">Opções de Instalação Remota</div>
+                  <q-select
+                    v-model="agentType"
+                    dense
+                    outlined
+                    emit-value
+                    map-options
+                    :options="[
+                      { label: 'Auto (PC / Server)', value: 'both' },
+                      { label: 'Estação (Workstation)', value: 'workstation' },
+                      { label: 'Servidor (Server)', value: 'server' },
+                    ]"
+                    label="Tipo de Agente"
+                  />
+                  <q-checkbox v-model="bankingMode" dense label="Modo Banco em Estações (Pausar Mesh)" />
+                  <q-checkbox v-model="enableRdp" dense label="Habilitar RDP" />
+                  <q-checkbox v-model="enablePing" dense label="Habilitar Ping" />
+                  <q-checkbox v-model="forceReinstall" dense label="Forçar reinstalação se já existir" />
+                </div>
+              </q-menu>
+            </q-btn>
+
+            <q-btn
+              dense
+              outline
+              no-caps
+              color="teal-4"
+              icon="select_all"
+              :label="`Marcar Faltantes (${allMissingFilteredRows.length})`"
+              :disable="!allMissingFilteredRows.length || pushLoading"
+              @click="selectAllMissing"
+            />
+
+            <q-btn
+              v-if="pushLoading"
+              dense
+              outline
+              no-caps
+              color="negative"
+              icon="stop_circle"
+              label="Parar"
+              @click="pushCancelled = true"
+            />
+
+            <q-btn
+              dense
+              unelevated
+              no-caps
+              style="background: #659B5E; color: #fff; font-weight: 700; border-radius: 7px"
+              icon="rocket_launch"
+              :label="`Instalar Selecionados (${selectedRows.length})`"
+              class="q-px-sm"
+              :loading="pushLoading"
+              :disable="!selectedRows.length || !selectedSite"
+              @click="runPushInstall(selectedRows, forceReinstall)"
+            />
+
+            <q-btn
+              v-if="pushResults.length"
+              dense
+              outline
+              no-caps
+              color="amber-4"
+              icon="fact_check"
+              :label="`Resultado (${pushSucceeded}/${pushResults.length})`"
+              @click="showPushResultsDialog = true"
+            />
+          </div>
+        </div>
+
+        <div v-if="pushProgressMsg" class="text-caption text-amber-4 q-mt-xs">
+          <q-spinner-dots size="14px" class="q-mr-xs" />
+          {{ pushProgressMsg }}
+        </div>
+      </div>
+    </template>
+
+    <!-- Push Deploy Results Sub-Dialog (Keeps main table clean & full-height!) -->
+    <q-dialog v-model="showPushResultsDialog">
+      <q-card style="width: 820px; max-width: 95vw; border-radius: 10px; overflow: hidden">
+        <q-bar style="background: linear-gradient(135deg, #1E332F 0%, #283F3B 100%); color: #fff">
+          <q-icon name="fact_check" style="color: #99DDC8" class="q-mr-xs" />
+          <div class="text-weight-bold">
+            Resultado do Push Remoto ({{ pushSucceeded }} sucesso / {{ pushResults.length }} enviados)
+          </div>
+          <q-space />
+          <q-btn dense flat icon="close" v-close-popup />
+        </q-bar>
+        <q-card-section class="q-pa-sm">
+          <q-table
+            dense
+            flat
+            bordered
+            row-key="hostname"
+            :rows="pushResults"
+            :columns="pushResultColumns"
+            :pagination="{ rowsPerPage: 15 }"
+          >
+            <template v-slot:body-cell-success="props">
+              <q-td :props="props">
+                <q-badge :color="props.row.success ? 'positive' : 'negative'">
+                  {{ props.row.status }}
+                </q-badge>
+              </q-td>
+            </template>
+          </q-table>
+        </q-card-section>
+      </q-card>
+    </q-dialog>
   </q-card>
 </template>
 
@@ -586,6 +738,7 @@
 import axios from "axios";
 import { ref, computed, onMounted } from "vue";
 import { useStore } from "vuex";
+import { useQuasar } from "quasar";
 import { getBaseUrl } from "@/boot/axios";
 import {
   fetchADDirectoryAudit,
@@ -606,6 +759,7 @@ defineEmits<{
 }>();
 
 const store = useStore();
+const $q = useQuasar();
 
 const loading = ref(false);
 const errorMsg = ref("");
@@ -613,11 +767,21 @@ const report = ref<ADDirectoryAuditReport | null>(null);
 const selectedProbeId = ref<string>(props.initialProbeAgentId || "");
 
 const selectedFolder = ref<string>("__ALL__");
-const statusFilter = ref<"missing" | "offline" | "all">("missing");
+const selectedSubOu = ref<string>("__ALL__");
+const statusFilter = ref<"missing" | "present" | "offline" | "all">("missing");
+const activityFilter = ref<"active_90d" | "recent_7d" | "stale_90d" | "all">("active_90d");
 const onlyEnabled = ref(true);
-const onlyActive90d = ref(false);
 const search = ref("");
 const selectedRows = ref<ADDirectoryComputer[]>([]);
+const showDiagnostics = ref(false);
+const showPushResultsDialog = ref(false);
+
+const tablePagination = ref({
+  sortBy: "last_logon",
+  descending: true,
+  page: 1,
+  rowsPerPage: 25,
+});
 
 const clientOptions = ref<{ label: string; value: number; sites: { label: string; value: number }[] }[]>([]);
 const selectedClient = ref<{ label: string; value: number; sites: { label: string; value: number }[] } | null>(null);
@@ -641,6 +805,10 @@ const pushCancelled = ref(false);
 const pushProgressMsg = ref("");
 const pushResults = ref<ADPushInstallResultItem[]>([]);
 
+const kpiCardClass = computed(() =>
+  $q.dark.isActive ? "trmm-ad-kpi--dark" : "trmm-ad-kpi--light",
+);
+
 const probeOptions = computed(() => {
   const list = report.value?.available_probes || [];
   return list.map((p) => ({
@@ -651,26 +819,178 @@ const probeOptions = computed(() => {
 
 const siteOptions = computed(() => selectedClient.value?.sites || []);
 
-const countMissingFilteredFolder = computed(() => {
+function extractSubOuLabel(folderPath?: string | null): string {
+  const parts = String(folderPath || "")
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) return parts[0] || "Raiz";
+  const skip = new Set(["computadores", "computers", "workstations", "estacoes", "estações"]);
+  for (let i = 1; i < parts.length; i += 1) {
+    if (!skip.has(parts[i].toLowerCase())) return parts[i];
+  }
+  return parts[1];
+}
+
+function formatCleanFolderPath(folderPath?: string | null): string {
+  const parts = String(folderPath || "")
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return parts.join(" › ") || "—";
+}
+
+function formatBrDate(iso?: string | null): string {
+  if (!iso) return "";
+  const raw = String(iso).slice(0, 10);
+  const segs = raw.split("-");
+  if (segs.length === 3) return `${segs[2]}/${segs[1]}/${segs[0]}`;
+  return raw;
+}
+
+function formatLogonRecency(days: number | null): string {
+  if (days === null || days === undefined) return "N/D";
+  if (days === 0) return "Hoje";
+  if (days === 1) return "Ontem (1d)";
+  if (days <= 7) return `${days}d (Recente)`;
+  if (days <= 90) return `${days} dias`;
+  return `${days}d (Inativo)`;
+}
+
+function logonRecencyColor(days: number | null): string {
+  if (days === null || days === undefined) return "grey-7";
+  if (days <= 7) return "positive";
+  if (days <= 30) return "teal-7";
+  if (days <= 90) return "amber-7";
+  return "grey-8";
+}
+
+const enabledMissingPool = computed(() => {
   const list = report.value?.computers || [];
-  return list.filter((c) => {
-    if (selectedFolder.value !== "__ALL__" && c.folder_group !== selectedFolder.value) return false;
-    if (onlyEnabled.value && !c.enabled) return false;
-    return !c.in_tactical;
-  }).length;
+  return list.filter((c) => !c.in_tactical && (!onlyEnabled.value || c.enabled));
 });
+
+const countMissingActive90d = computed(() =>
+  enabledMissingPool.value.filter((c) => c.days_since_logon !== null && c.days_since_logon <= 90).length,
+);
+
+const countMissingRecent7d = computed(() =>
+  enabledMissingPool.value.filter((c) => c.days_since_logon !== null && c.days_since_logon <= 7).length,
+);
+
+const countMissingStale90d = computed(() =>
+  enabledMissingPool.value.filter((c) => c.days_since_logon === null || c.days_since_logon > 90).length,
+);
+
+const statusFilterOptions = computed(() => {
+  const total = report.value?.computers?.length || 0;
+  const present = report.value?.summary?.present_in_tactical || 0;
+  const offline = report.value?.summary?.offline_in_tactical || 0;
+  return [
+    { label: `Faltando no Tactical (${enabledMissingPool.value.length})`, value: "missing" },
+    { label: `Já no Tactical (${present})`, value: "present" },
+    { label: `Offline / Vencido (${offline})`, value: "offline" },
+    { label: `Todos do AD (${total})`, value: "all" },
+  ];
+});
+
+const activityFilterOptions = computed(() => [
+  { label: `Ativos ≤ 90 dias (${countMissingActive90d.value} falt.)`, value: "active_90d" },
+  { label: `Recentes / Novos ≤ 7 dias (${countMissingRecent7d.value} falt.)`, value: "recent_7d" },
+  { label: `Obsoletos > 90 dias (${countMissingStale90d.value} falt.)`, value: "stale_90d" },
+  { label: "Qualquer data (Incluir antigos)", value: "all" },
+]);
+
+const folderSelectOptions = computed(() => {
+  const folders = report.value?.folder_summary || [];
+  return [
+    { label: `Todas as Pastas (${report.value?.summary?.total_ad || 0})`, value: "__ALL__" },
+    ...folders.map((f) => ({
+      label: `${f.folder} (${f.missing_active_90d} ativos falt. / ${f.total} tot.)`,
+      value: f.folder,
+    })),
+  ];
+});
+
+const subOuSelectOptions = computed(() => {
+  const rows = (report.value?.computers || []).filter(
+    (c) => selectedFolder.value === "__ALL__" || c.folder_group === selectedFolder.value,
+  );
+  const counts = new Map<string, number>();
+  for (const r of rows) {
+    const sub = extractSubOuLabel(r.folder_path);
+    counts.set(sub, (counts.get(sub) || 0) + 1);
+  }
+  const sorted = Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  return [
+    { label: `Todos os Setores (${rows.length})`, value: "__ALL__" },
+    ...sorted.map(([name, cnt]) => ({ label: `${name} (${cnt})`, value: name })),
+  ];
+});
+
+const hasActiveFilters = computed(
+  () =>
+    selectedFolder.value !== "__ALL__" ||
+    selectedSubOu.value !== "__ALL__" ||
+    statusFilter.value !== "missing" ||
+    activityFilter.value !== "active_90d" ||
+    Boolean(search.value.trim()),
+);
+
+function applyQuickPreset(
+  status: "missing" | "present" | "offline" | "all",
+  activity: "active_90d" | "recent_7d" | "stale_90d" | "all",
+) {
+  statusFilter.value = status;
+  activityFilter.value = activity;
+  selectedFolder.value = "__ALL__";
+  selectedSubOu.value = "__ALL__";
+}
+
+function toggleComputersContainer() {
+  if (selectedFolder.value === "Computers") {
+    selectedFolder.value = "__ALL__";
+  } else {
+    selectedFolder.value = "Computers";
+    selectedSubOu.value = "__ALL__";
+    statusFilter.value = "missing";
+  }
+}
+
+function resetFilters() {
+  selectedFolder.value = "__ALL__";
+  selectedSubOu.value = "__ALL__";
+  statusFilter.value = "missing";
+  activityFilter.value = "active_90d";
+  onlyEnabled.value = true;
+  search.value = "";
+}
 
 const filteredRows = computed(() => {
   const rows = report.value?.computers || [];
   const q = search.value.trim().toLowerCase();
   return rows.filter((r) => {
     if (selectedFolder.value !== "__ALL__" && r.folder_group !== selectedFolder.value) return false;
+    if (selectedSubOu.value !== "__ALL__" && extractSubOuLabel(r.folder_path) !== selectedSubOu.value) return false;
     if (onlyEnabled.value && !r.enabled) return false;
-    if (onlyActive90d.value && (r.days_since_logon === null || r.days_since_logon > 90)) return false;
+
+    // When user types an explicit search term, search across ALL logon dates so newly-joined PCs without lastLogonTimestamp are always found!
+    if (!q) {
+      if (activityFilter.value === "active_90d") {
+        if (r.days_since_logon === null || r.days_since_logon > 90) return false;
+      } else if (activityFilter.value === "recent_7d") {
+        if (r.days_since_logon === null || r.days_since_logon > 7) return false;
+      } else if (activityFilter.value === "stale_90d") {
+        if (r.days_since_logon !== null && r.days_since_logon <= 90) return false;
+      }
+    }
+
     if (statusFilter.value === "missing" && r.in_tactical) return false;
+    if (statusFilter.value === "present" && !r.in_tactical) return false;
     if (statusFilter.value === "offline" && (!r.in_tactical || r.sync_state === "online")) return false;
+
     if (q) {
-      const hay = `${r.name} ${r.dns_hostname} ${r.folder_path} ${r.operating_system} ${r.description}`.toLowerCase();
+      const hay = `${r.name} ${r.dns_hostname} ${r.folder_path} ${r.operating_system} ${r.description} ${r.tactical_site || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -685,11 +1005,18 @@ const pushSucceeded = computed(() => pushResults.value.filter((r) => r.success).
 
 const columns = [
   { name: "name", label: "Computador no AD", field: "name", align: "left" as const, sortable: true },
-  { name: "folder_path", label: "Pasta / OU no AD", field: "folder_path", align: "left" as const, sortable: true },
+  { name: "folder_path", label: "Setor / Pasta (OU)", field: "folder_path", align: "left" as const, sortable: true },
   { name: "sync_state", label: "Status no Tactical", field: "sync_state", align: "left" as const, sortable: true },
   { name: "operating_system", label: "Sistema Operacional", field: "operating_system", align: "left" as const, sortable: true },
   { name: "description", label: "Descrição", field: "description", align: "left" as const, sortable: true },
-  { name: "last_logon", label: "Último Logon AD", field: "last_logon", align: "left" as const, sortable: true },
+  {
+    name: "last_logon",
+    label: "Último Logon AD",
+    field: "last_logon",
+    align: "left" as const,
+    sortable: true,
+    sort: (a: string, b: string) => String(a || "").localeCompare(String(b || "")),
+  },
   { name: "actions", label: "Ação", field: "name", align: "right" as const },
 ];
 
@@ -929,6 +1256,7 @@ async function runPushInstall(targets: ADDirectoryComputer[], force = false) {
     notifySuccess(
       `${pushCancelled.value ? "Push interrompido pelo usuário" : "Push concluído"}: ${okCnt} de ${pushResults.value.length} comando(s) aceito(s). Novos agentes aparecerão no painel em ~30s.`,
     );
+    showPushResultsDialog.value = true;
     await store.dispatch("refreshDashboard");
   } catch (e: unknown) {
     notifyError(extractApiError(e, "Falha ao executar Push Remoto."));
@@ -944,13 +1272,15 @@ function exportCsv() {
   const headers = [
     "Hostname_AD",
     "DNS_Hostname",
-    "Pasta_Grupo",
+    "Pasta_Raiz",
+    "Setor_SubOU",
     "Caminho_OU",
     "Status_Tactical",
     "Habilitado_AD",
     "Sistema_Operacional",
     "Descricao",
     "Ultimo_Logon_AD",
+    "Dias_Sem_Logon",
     "Site_Tactical",
   ];
   const lines = [headers.join(";")];
@@ -960,17 +1290,19 @@ function exportCsv() {
         esc(r.name),
         esc(r.dns_hostname),
         esc(r.folder_group),
+        esc(extractSubOuLabel(r.folder_path)),
         esc(r.folder_path),
         esc(r.sync_state),
         esc(r.enabled ? "Sim" : "Não"),
         esc(r.operating_system),
         esc(r.description),
-        esc(r.last_logon),
+        esc(formatBrDate(r.last_logon)),
+        esc(r.days_since_logon ?? ""),
         esc(r.tactical_site || ""),
       ].join(";"),
     );
   }
-  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -983,3 +1315,108 @@ onMounted(async () => {
   await Promise.all([loadClients(), loadAudit()]);
 });
 </script>
+
+<style scoped>
+.trmm-ad-card {
+  width: 96vw;
+  max-width: 1520px;
+  height: 93vh;
+  max-height: 94vh;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.trmm-ad-card--dark {
+  background: #10161e;
+}
+
+.trmm-ad-card--light {
+  background: #f8fafc;
+}
+
+.trmm-ad-header {
+  flex: 0 0 auto;
+  background: linear-gradient(135deg, #1E332F 0%, #283F3B 65%, #3C504D 100%);
+  gap: 8px 12px;
+}
+
+.trmm-ad-hdr-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: rgba(153, 221, 200, 0.14);
+  border: 1px solid rgba(153, 221, 200, 0.3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.trmm-ad-controls--dark {
+  background: rgba(18, 25, 34, 0.9);
+}
+
+.trmm-ad-controls--light {
+  background: #ffffff;
+}
+
+.trmm-ad-kpi {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.trmm-ad-kpi--dark {
+  background: rgba(24, 33, 45, 0.85);
+}
+
+.trmm-ad-kpi--light {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+.trmm-ad-kpi--active {
+  border-color: #659B5E !important;
+  box-shadow: 0 0 0 1px rgba(101, 155, 94, 0.45);
+}
+
+.trmm-ad-kpi-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trmm-ad-kpi-val {
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.trmm-ad-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.trmm-ad-table :deep(.q-table__middle) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+}
+
+.trmm-ad-table :deep(.q-table__bottom) {
+  flex: 0 0 auto;
+}
+
+.trmm-ad-table :deep(thead tr th) {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+</style>
