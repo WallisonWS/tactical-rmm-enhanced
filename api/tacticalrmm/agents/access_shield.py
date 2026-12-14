@@ -1722,14 +1722,11 @@ class FleetAccessShieldView(APIView):
                     }
                 )
 
-            ps_script = build_windows_ha_shield_ps1(
-                force_unpause_mesh=force_unpause_mesh,
-                disable_sleep=disable_sleep,
-            )
-            ps_b64 = base64.b64encode(ps_script.encode("utf-8")).decode("ascii")
             win_cmd = (
-                f"$c=[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{ps_b64}')); "
-                "& ([scriptblock]::Create($c))"
+                "sc.exe config tacticalrmm start= auto 2>&1 | Out-Null; "
+                "sc.exe failure tacticalrmm reset= 0 actions= restart/5000/restart/15000/restart/30000 2>&1 | Out-Null; "
+                "try { Restart-Service -Name tacticalrmm -Force -ErrorAction Stop } "
+                "catch { Stop-Process -Name tacticalrmm -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; Start-Service -Name tacticalrmm -ErrorAction SilentlyContinue }"
             )
 
             results: list[dict[str, Any]] = []
@@ -2130,16 +2127,15 @@ def run_autonomous_fleet_access_heal() -> str:
             _mark_agents_shielded(newly_shielded)
 
     # Stage 3: Resurrect Overdue/Offline agents whose Mesh Agent IS connected via MeshCentral
+    # Use a compact (<300 char) PowerShell command so MeshAgent runcommands never truncates the buffer;
+    # once tacticalrmm comes back online, Stage 2 automatically deploys the full 5-min Watchdog via runscriptfull.
     resurrected_mesh = 0
     if uri and mesh_reachable:
-        ps_mesh_script = build_windows_ha_shield_ps1(
-            force_unpause_mesh=force_unpause,
-            disable_sleep=disable_sleep,
-        )
-        ps_mesh_b64 = base64.b64encode(ps_mesh_script.encode("utf-8")).decode("ascii")
         win_mesh_cmd = (
-            f"$c=[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{ps_mesh_b64}')); "
-            "& ([scriptblock]::Create($c))"
+            "sc.exe config tacticalrmm start= auto 2>&1 | Out-Null; "
+            "sc.exe failure tacticalrmm reset= 0 actions= restart/5000/restart/15000/restart/30000 2>&1 | Out-Null; "
+            "try { Restart-Service -Name tacticalrmm -Force -ErrorAction Stop } "
+            "catch { Stop-Process -Name tacticalrmm -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; Start-Service -Name tacticalrmm -ErrorAction SilentlyContinue }"
         )
         for ag in agents:
             if ag.status == AGENT_STATUS_ONLINE:
