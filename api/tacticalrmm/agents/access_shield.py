@@ -164,8 +164,10 @@ if ($reg.ApiURL) {
 # 1. Always keep tacticalrmm running and configured for infinite failure recovery
 $tacStatus = Ensure-SvcHealthy 'tacticalrmm' 'tacticalrmm*'
 
-# 2. Keep Mesh Agent running unless intentionally locked in permanent banking pause
+# 2. Keep Mesh Agent running ONLY when NOT in banking pause ('permanent'/'temporary') or Disabled
 $pauseMode = ([string]$reg.MeshPauseMode).Trim().ToLower()
+$meshWmi = Get-CimInstance Win32_Service -Filter "Name='Mesh Agent'" -ErrorAction SilentlyContinue
+$isMeshProtected = ($pauseMode -in @('permanent', 'temporary')) -or ($meshWmi -and $meshWmi.StartMode -eq 'Disabled')
 $meshExe = $null
 $meshCands = @()
 if ($reg.MeshDir) { $meshCands += (Join-Path $reg.MeshDir 'MeshAgent.exe') }
@@ -173,7 +175,7 @@ $meshCands += (Join-Path $env:ProgramFiles 'Mesh Agent\MeshAgent.exe')
 if (${env:ProgramFiles(x86)}) { $meshCands += (Join-Path ${env:ProgramFiles(x86)} 'Mesh Agent\MeshAgent.exe') }
 foreach ($mc in $meshCands) { if ($mc -and (Test-Path $mc)) { $meshExe = $mc; break } }
 
-if ($pauseMode -ne 'permanent') {
+if (-not $isMeshProtected) {
     $meshSvc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue
     if ((-not $meshSvc) -or (-not $meshExe)) {
         $tacExe = 'C:\Program Files\TacticalAgent\tacticalrmm.exe'
@@ -224,7 +226,7 @@ if ($apiHost -and (Test-TcpQuick $apiHost 443 2000)) {
         }
     }
 
-    if ($pauseMode -ne 'permanent') {
+    if (-not $isMeshProtected) {
         $meshProc = Get-Process -Name 'MeshAgent' -ErrorAction SilentlyContinue | Select-Object -First 1
         $meshAgeMin = 99
         if ($meshProc) {
@@ -251,6 +253,7 @@ if ($apiHost -and (Test-TcpQuick $apiHost 443 2000)) {
 
 def build_windows_ha_shield_ps1(
     *,
+    keep_mesh_paused: bool = False,
     force_unpause_mesh: bool = False,
     disable_sleep: bool = True,
     result_json_path: str = "",
@@ -261,11 +264,13 @@ def build_windows_ha_shield_ps1(
       - Diagnoses WHY Tactical RMM / Mesh Agent was disconnected on a Windows machine
       - Hardens Defender exclusions, Firewall TCP 443 allow rules, and AC sleep policy
       - Restores Automatic start + infinite sc.exe failure recovery on both services
+      - Strictly respects 'Mesh Desativado' (keep_mesh_paused / permanent / Disabled) for banking PCs
       - Recovers missing/broken Mesh Agent + syncs live MeshNodeID
       - Installs the permanent 5-minute + Startup local Watchdog ('TacticalRMM_HA_Watchdog')
       - Outputs structured JSON ('SHIELD_JSON:...') and optionally saves it to result_json_path
     """
     wd_b64 = base64.b64encode(WINDOWS_HA_WATCHDOG_PS1.encode("utf-8")).decode("ascii")
+    keep_str = "$true" if keep_mesh_paused else "$false"
     force_str = "$true" if force_unpause_mesh else "$false"
     sleep_str = "$true" if disable_sleep else "$false"
     res_path_esc = result_json_path.replace("'", "''")
@@ -273,6 +278,7 @@ def build_windows_ha_shield_ps1(
 
     return f"""[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Continue'
+$KeepMeshPaused = {keep_str}
 $ForceUnpause = {force_str}
 $DisableSleep = {sleep_str}
 $ResultJsonPath = '{res_path_esc}'
@@ -468,8 +474,8 @@ if ($hasReg) {{
     }}
 }}
 
-# 6. Harden & restore Mesh Agent (respecting permanent banking pause unless ForceUnpause=$true)
-$shouldKeepMeshPaused = ($pauseBefore -eq 'permanent') -and (-not $ForceUnpause)
+# 6. Harden & restore Mesh Agent (STRICTLY protecting all 'Mesh Desativado' banking PCs unless ForceUnpause=$true)
+$shouldKeepMeshPaused = ($KeepMeshPaused -or ($pauseBefore -eq 'permanent') -or ($meshBeforeStart -eq 'Disabled')) -and (-not $ForceUnpause)
 if (-not $shouldKeepMeshPaused) {{
     New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null
     Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Name 'MeshPauseMode' -Value 'active' -Force -ErrorAction SilentlyContinue
@@ -508,7 +514,11 @@ if (-not $shouldKeepMeshPaused) {{
         }}
     }}
 }} else {{
-    [void]$fixes.Add('Pausa Permanente (Modo Banco) preservada')
+    if ($KeepMeshPaused -and ($pauseBefore -notin @('permanent', 'temporary'))) {{
+        New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null
+        Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Name 'MeshPauseMode' -Value 'permanent' -Force -ErrorAction SilentlyContinue
+    }}
+    [void]$fixes.Add('Mesh Desativado (Modo Banco) 100% preservado — apenas Tactical blindado')
 }}
 
 # 7. Install permanent local Watchdog script + Scheduled Task (Startup + every 5 min as SYSTEM)
@@ -1239,7 +1249,10 @@ def recover_single_agent_via_ad_autopilot(agent: Agent) -> tuple[bool, str, dict
     if not probe:
         return False, "Nenhum agente Windows online disponível como ponte LAN no domínio.", {}
 
+    pause_map = get_mesh_pause_map()
+    is_bank_protected = agent.agent_id in pause_map
     ps_script = build_windows_ha_shield_ps1(
+        keep_mesh_paused=is_bank_protected,
         force_unpause_mesh=bool(cfg.get("force_unpause_mesh", False)),
         disable_sleep=bool(cfg.get("disable_sleep", True)),
         result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
@@ -1269,7 +1282,8 @@ def recover_single_agent_via_ad_autopilot(agent: Agent) -> tuple[bool, str, dict
                 agent.mesh_node_id = live_nid
                 agent.save(update_fields=["mesh_node_id"])
                 sync_mesh_perms_task.delay()
-        clear_agent_mesh_pause_record(agent.agent_id)
+        if not is_bank_protected or bool(cfg.get("force_unpause_mesh", False)):
+            clear_agent_mesh_pause_record(agent.agent_id)
         _mark_agents_shielded([(agent.agent_id, agent.hostname)])
         causes = "; ".join(item.get("causes") or [])
         return (
@@ -1343,37 +1357,41 @@ class FleetAccessShieldView(APIView):
 
             p_rec = pause_map.get(ag.agent_id) or {}
             p_mode = str(p_rec.get("mode") or "")
+            is_bank_protected = ag.agent_id in pause_map
             if p_mode == "permanent":
                 counts["mesh_paused_perm"] += 1
             elif p_mode == "temporary":
                 counts["mesh_paused_temp"] += 1
 
-            if st == AGENT_STATUS_ONLINE and not mesh_conn and p_mode != "permanent":
+            if st == AGENT_STATUS_ONLINE and not mesh_conn and not is_bank_protected:
                 counts["mesh_disconnected_online"] += 1
             if st != AGENT_STATUS_ONLINE and mesh_conn:
                 counts["mesh_recoverable_overdue"] += 1
-            if st == AGENT_STATUS_ONLINE and (mesh_conn or p_mode == "permanent"):
+            if st == AGENT_STATUS_ONLINE and (mesh_conn or is_bank_protected):
                 counts["healthy_both"] += 1
 
             # Determine clear priority & Portuguese issue description
             if st == AGENT_STATUS_OVERDUE and mesh_conn:
                 severity = "critical_mesh_up"
                 issue = "Sinal Vermelho (NATS Overdue), mas Mesh está ONLINE — recuperável em 1 clique via Mesh!"
+            elif st == AGENT_STATUS_OVERDUE and is_bank_protected:
+                severity = "critical"
+                issue = "Sinal Vermelho (Overdue) — Modo Banco protegido (recupera só Tactical, mantém Mesh desativado)"
             elif st == AGENT_STATUS_OVERDUE:
                 severity = "critical"
                 issue = "Sinal Vermelho (Overdue) + Mesh Desconectado — recuperar via Rede AD (SMB/WinRM)"
             elif st != AGENT_STATUS_ONLINE and mesh_conn:
                 severity = "warning_mesh_up"
                 issue = "Offline no NATS, mas Mesh está ONLINE — recuperável via Mesh"
+            elif st != AGENT_STATUS_ONLINE and is_bank_protected:
+                severity = "warning"
+                issue = "Offline no NATS — Modo Banco protegido (mantém Mesh desativado)"
             elif st != AGENT_STATUS_ONLINE:
                 severity = "warning"
                 issue = "Offline no NATS + Mesh Desconectado — verificar via Rede AD"
-            elif p_mode == "permanent":
+            elif is_bank_protected:
                 severity = "banking_perm"
-                issue = "Online — Mesh em Pausa Permanente (Modo Banco)"
-            elif p_mode == "temporary":
-                severity = "mesh_down"
-                issue = "Online — Mesh Pausado Temporariamente (Modo Banco) — restaurar para Automático"
+                issue = "Protegido — Mesh Desativado (Modo Banco — Piloto Automático NUNCA religa o Mesh)"
             elif not mesh_conn and mesh_reachable:
                 severity = "mesh_down"
                 issue = "Online no NATS, mas Mesh Desconectado — blindar e religar Mesh Automático"
@@ -1540,17 +1558,26 @@ class FleetAccessShieldView(APIView):
                     }
                 )
 
-            ps_script = build_windows_ha_shield_ps1(
+            pause_map = get_mesh_pause_map()
+            ps_script_normal = build_windows_ha_shield_ps1(
+                keep_mesh_paused=False,
                 force_unpause_mesh=force_unpause_mesh,
                 disable_sleep=disable_sleep,
             )
-            wrapped = _wrap_ps_utf8_b64(ps_script)
+            ps_script_bank = build_windows_ha_shield_ps1(
+                keep_mesh_paused=True,
+                force_unpause_mesh=force_unpause_mesh,
+                disable_sleep=disable_sleep,
+            )
+            wrapped_normal = _wrap_ps_utf8_b64(ps_script_normal)
+            wrapped_bank = _wrap_ps_utf8_b64(ps_script_bank)
 
             async def _shield_all(agent_list: list[Agent]) -> list[dict[str, Any]]:
                 sem = asyncio.Semaphore(15)
 
                 async def _one(ag: Agent) -> dict[str, Any]:
                     async with sem:
+                        is_bank = (ag.agent_id in pause_map) and (not force_unpause_mesh)
                         raw = "timeout"
                         with suppress(Exception):
                             raw = await ag.nats_cmd(
@@ -1558,7 +1585,7 @@ class FleetAccessShieldView(APIView):
                                     "func": "runscriptfull",
                                     "timeout": 45,
                                     "script_args": [],
-                                    "payload": {"code": wrapped, "shell": "powershell"},
+                                    "payload": {"code": wrapped_bank if is_bank else wrapped_normal, "shell": "powershell"},
                                     "run_as_user": False,
                                     "env_vars": [],
                                 },
@@ -1630,7 +1657,9 @@ class FleetAccessShieldView(APIView):
                         any_node_updated = True
                     with suppress(Exception):
                         ag.save(update_fields=update_fields)
-                    if not r.get("mesh_paused_perm"):
+                    if (ag.agent_id in pause_map) and (not force_unpause_mesh):
+                        pass  # Strictly preserve existing 'Mesh Desativado' record & note!
+                    elif not r.get("mesh_paused_perm"):
                         clear_agent_mesh_pause_record(ag.agent_id)
                     else:
                         set_agent_mesh_pause_record(
@@ -1844,24 +1873,52 @@ class FleetAccessShieldView(APIView):
                     "Envie no máximo 20 computadores por lote para garantir estabilidade."
                 )
 
-            ps_script = build_windows_ha_shield_ps1(
-                force_unpause_mesh=force_unpause_mesh,
-                disable_sleep=disable_sleep,
-                result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
-            )
-            shield_b64 = base64.b64encode(ps_script.encode("utf-8")).decode("ascii")
+            pause_map = get_mesh_pause_map()
+            regular_targets = [
+                t for t in target_objs if force_unpause_mesh or (t["agent_id"] not in pause_map)
+            ]
+            bank_targets = [
+                t for t in target_objs if (not force_unpause_mesh) and (t["agent_id"] in pause_map)
+            ]
 
-            ok_lan, lan_results, err_msg = _run_lan_shield_via_probe(
-                probe,
-                targets=target_objs,
-                shield_b64=shield_b64,
-                username=username,
-                password=password,
-            )
-            if not ok_lan:
-                return notify_error(err_msg)
+            lan_results: list[dict[str, Any]] = []
+            if regular_targets:
+                ps_reg = build_windows_ha_shield_ps1(
+                    keep_mesh_paused=False,
+                    force_unpause_mesh=force_unpause_mesh,
+                    disable_sleep=disable_sleep,
+                    result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
+                )
+                ok_lan, reg_rows, err_msg = _run_lan_shield_via_probe(
+                    probe,
+                    targets=regular_targets,
+                    shield_b64=base64.b64encode(ps_reg.encode("utf-8")).decode("ascii"),
+                    username=username,
+                    password=password,
+                )
+                if not ok_lan:
+                    return notify_error(err_msg)
+                lan_results.extend(reg_rows)
 
-            # Sync any live mesh_node_id returned from recovered machines & clear temp pause records
+            if bank_targets:
+                ps_bank = build_windows_ha_shield_ps1(
+                    keep_mesh_paused=True,
+                    force_unpause_mesh=False,
+                    disable_sleep=disable_sleep,
+                    result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
+                )
+                ok_bank, bank_rows, err_bank = _run_lan_shield_via_probe(
+                    probe,
+                    targets=bank_targets,
+                    shield_b64=base64.b64encode(ps_bank.encode("utf-8")).decode("ascii"),
+                    username=username,
+                    password=password,
+                )
+                if not ok_bank and not lan_results:
+                    return notify_error(err_bank)
+                lan_results.extend(bank_rows)
+
+            # Sync any live mesh_node_id returned from recovered machines (NEVER clear protected banking pause records!)
             by_aid = {a.agent_id: a for a in agents}
             any_synced = False
             shielded_lan: list[tuple[str, str]] = []
@@ -1876,7 +1933,8 @@ class FleetAccessShieldView(APIView):
                             ag.mesh_node_id = live_nid
                             ag.save(update_fields=["mesh_node_id"])
                             any_synced = True
-                    clear_agent_mesh_pause_record(ag.agent_id)
+                    if force_unpause_mesh or (ag.agent_id not in pause_map):
+                        clear_agent_mesh_pause_record(ag.agent_id)
             _mark_agents_shielded(shielded_lan)
             if any_synced:
                 with suppress(Exception):
@@ -1996,14 +2054,13 @@ def run_autonomous_fleet_access_heal() -> str:
     for ag in agents:
         if ag.plat != AgentPlat.WINDOWS or ag.status != AGENT_STATUS_ONLINE:
             continue
-        p_rec = pause_map.get(ag.agent_id) or {}
-        p_mode = str(p_rec.get("mode") or "")
+        is_bank_protected = ag.agent_id in pause_map
         hex_nid = ag.hex_mesh_node_id
         m_info = mesh_nodes.get(hex_nid) if (hex_nid and hex_nid != "error") else None
         mesh_conn = bool(m_info.get("connected")) if m_info else False
 
         is_fresh = _is_agent_shield_fresh(reg_agents, ag.agent_id, max_days=7)
-        mesh_needs_fix = mesh_reachable and (not mesh_conn) and (p_mode != "permanent" or force_unpause)
+        mesh_needs_fix = mesh_reachable and (not mesh_conn) and ((not is_bank_protected) or force_unpause)
         if (not is_fresh) or mesh_needs_fix:
             cd_key = f"ha_heal:shield:{ag.agent_id}"
             if not cache.get(cd_key):
@@ -2014,11 +2071,18 @@ def run_autonomous_fleet_access_heal() -> str:
     shielded_online = 0
     any_node_updated = False
     if shield_targets:
-        ps_script = build_windows_ha_shield_ps1(
+        ps_norm = build_windows_ha_shield_ps1(
+            keep_mesh_paused=False,
             force_unpause_mesh=force_unpause,
             disable_sleep=disable_sleep,
         )
-        wrapped = _wrap_ps_utf8_b64(ps_script)
+        ps_bank = build_windows_ha_shield_ps1(
+            keep_mesh_paused=True,
+            force_unpause_mesh=False,
+            disable_sleep=disable_sleep,
+        )
+        wrapped_norm = _wrap_ps_utf8_b64(ps_norm)
+        wrapped_bank = _wrap_ps_utf8_b64(ps_bank)
 
         async def _auto_shield_batch(ag_list: list[Agent]) -> list[tuple[Agent, dict[str, Any]]]:
             sem = asyncio.Semaphore(12)
@@ -2026,6 +2090,7 @@ def run_autonomous_fleet_access_heal() -> str:
             async def _one(ag: Agent) -> tuple[Agent, dict[str, Any]]:
                 async with sem:
                     cache.set(f"ha_heal:shield:{ag.agent_id}", 1, timeout=900)
+                    is_bank = (ag.agent_id in pause_map) and (not force_unpause)
                     raw = "timeout"
                     with suppress(Exception):
                         raw = await ag.nats_cmd(
@@ -2033,7 +2098,7 @@ def run_autonomous_fleet_access_heal() -> str:
                                 "func": "runscriptfull",
                                 "timeout": 45,
                                 "script_args": [],
-                                "payload": {"code": wrapped, "shell": "powershell"},
+                                "payload": {"code": wrapped_bank if is_bank else wrapped_norm, "shell": "powershell"},
                                 "run_as_user": False,
                                 "env_vars": [],
                             },
@@ -2060,7 +2125,7 @@ def run_autonomous_fleet_access_heal() -> str:
                         any_node_updated = True
                     with suppress(Exception):
                         ag.save(update_fields=u_fields)
-                    if not parsed.get("mesh_paused_perm"):
+                    if (ag.agent_id not in pause_map) and (not parsed.get("mesh_paused_perm")):
                         clear_agent_mesh_pause_record(ag.agent_id)
             _mark_agents_shielded(newly_shielded)
 
@@ -2132,22 +2197,45 @@ def run_autonomous_fleet_access_heal() -> str:
                     break
 
             if ad_targets:
-                ps_lan = build_windows_ha_shield_ps1(
-                    force_unpause_mesh=force_unpause,
-                    disable_sleep=disable_sleep,
-                    result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
-                )
-                lan_b64 = base64.b64encode(ps_lan.encode("utf-8")).decode("ascii")
-                ok_lan, lan_rows, _ = _run_lan_shield_via_probe(
-                    probe,
-                    targets=ad_targets,
-                    shield_b64=lan_b64,
-                    username=str(ap_cfg["username"]),
-                    password=str(ap_cfg["password"]),
-                )
-                if ok_lan and lan_rows:
+                reg_ad = [t for t in ad_targets if force_unpause or (t["agent_id"] not in pause_map)]
+                bank_ad = [t for t in ad_targets if (not force_unpause) and (t["agent_id"] in pause_map)]
+                all_lan_rows: list[dict[str, Any]] = []
+                if reg_ad:
+                    ps_lan_reg = build_windows_ha_shield_ps1(
+                        keep_mesh_paused=False,
+                        force_unpause_mesh=force_unpause,
+                        disable_sleep=disable_sleep,
+                        result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
+                    )
+                    ok_r, rows_r, _ = _run_lan_shield_via_probe(
+                        probe,
+                        targets=reg_ad,
+                        shield_b64=base64.b64encode(ps_lan_reg.encode("utf-8")).decode("ascii"),
+                        username=str(ap_cfg["username"]),
+                        password=str(ap_cfg["password"]),
+                    )
+                    if ok_r and rows_r:
+                        all_lan_rows.extend(rows_r)
+                if bank_ad:
+                    ps_lan_bank = build_windows_ha_shield_ps1(
+                        keep_mesh_paused=True,
+                        force_unpause_mesh=False,
+                        disable_sleep=disable_sleep,
+                        result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
+                    )
+                    ok_b, rows_b, _ = _run_lan_shield_via_probe(
+                        probe,
+                        targets=bank_ad,
+                        shield_b64=base64.b64encode(ps_lan_bank.encode("utf-8")).decode("ascii"),
+                        username=str(ap_cfg["username"]),
+                        password=str(ap_cfg["password"]),
+                    )
+                    if ok_b and rows_b:
+                        all_lan_rows.extend(rows_b)
+
+                if all_lan_rows:
                     shielded_lan: list[tuple[str, str]] = []
-                    for r in lan_rows:
+                    for r in all_lan_rows:
                         ag = by_aid.get(str(r.get("agent_id") or ""))
                         if ag and r.get("success"):
                             recovered_ad += 1
@@ -2158,7 +2246,8 @@ def run_autonomous_fleet_access_heal() -> str:
                                     ag.mesh_node_id = live_nid
                                     ag.save(update_fields=["mesh_node_id"])
                                     any_node_updated = True
-                            clear_agent_mesh_pause_record(ag.agent_id)
+                            if force_unpause or (ag.agent_id not in pause_map):
+                                clear_agent_mesh_pause_record(ag.agent_id)
                     _mark_agents_shielded(shielded_lan)
 
     if any_node_updated or shielded_online or recovered_ad:

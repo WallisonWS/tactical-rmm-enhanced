@@ -204,6 +204,13 @@
               <b>Piloto Automático 5 min:</b>
               <span style="color: #95BF74; font-weight: 700"> Online + Mesh ATIVO</span>
               ({{ report.autopilot?.shielded_count ?? 0 }}/{{ report.counts.total }} com Watchdog HA)
+              <span
+                v-if="meshDisabledProtectedCount > 0"
+                class="q-ml-xs q-px-xs"
+                style="background: rgba(234, 88, 12, 0.25); color: #fdba74; border: 1px solid rgba(251, 146, 60, 0.5); border-radius: 4px; font-weight: 700"
+              >
+                &#128737; {{ meshDisabledProtectedCount }} "Mesh Desativado" (Bancos) 100% protegidas (NUNCA religa Mesh)
+              </span>
               &bull;
               <template v-if="report.autopilot?.ad_configured && report.autopilot?.enabled">
                 <span style="color: #99DDC8; font-weight: 700">
@@ -286,8 +293,8 @@
             <q-checkbox v-model="disableSleep" dense size="sm" label="Sem suspensão (AC)">
               <q-tooltip>Impede estações ligadas na tomada de hibernar/suspender e perder o sinal</q-tooltip>
             </q-checkbox>
-            <q-checkbox v-model="forceUnpauseMesh" dense size="sm" label="Religar Modo Banco Fixo">
-              <q-tooltip>Se desmarcado, preserva computadores travados em Pausa Permanente (Bancos/Warsaw)</q-tooltip>
+            <q-checkbox v-model="forceUnpauseMesh" dense size="sm" label="Ignorar proteção Mesh Desativado (Bancos)">
+              <q-tooltip>Deixe DESMARCADO para proteger as máquinas de bancos (Warsaw/Topaz). Só marque se quiser religar o Mesh delas manualmente.</q-tooltip>
             </q-checkbox>
           </div>
         </div>
@@ -489,26 +496,22 @@
               dense
               outlined
               clearable
-              autocomplete="off"
+              autocomplete="one-time-code"
               autocapitalize="off"
               spellcheck="false"
-              name="shield_ad_user_mem"
-              :readonly="!credInputsUnlocked"
+              name="shield_ad_user_nocache"
               :placeholder="`Admin AD (ex: ${report.domain_hint || 'DOMINIO\\\\'}admin)`"
               style="width: 185px"
-              @focus="credInputsUnlocked = true"
             />
             <q-input
               v-model="adPassword"
               dense
               outlined
               autocomplete="new-password"
-              name="shield_ad_pass_mem"
-              :readonly="!credInputsUnlocked"
+              name="shield_ad_pass_nocache"
               :type="showPassword ? 'text' : 'password'"
               placeholder="Senha Admin AD"
               style="width: 150px"
-              @focus="credInputsUnlocked = true"
             >
               <template v-slot:append>
                 <q-icon
@@ -766,7 +769,6 @@ const probeSearchTerm = ref("");
 const adUsername = ref("");
 const adPassword = ref("");
 const showPassword = ref(false);
-const credInputsUnlocked = ref(false);
 
 const actionLoading = ref(false);
 const activeMode = ref("");
@@ -823,6 +825,11 @@ const problemsCount = computed(() => {
   return report.value.agents.filter((a) => a.needs_action).length;
 });
 
+const meshDisabledProtectedCount = computed(() => {
+  if (!report.value) return 0;
+  return (report.value.counts.mesh_paused_perm || 0) + (report.value.counts.mesh_paused_temp || 0);
+});
+
 const filteredRows = computed(() => {
   if (!report.value) return [];
   const q = search.value.trim().toLowerCase();
@@ -835,7 +842,7 @@ const filteredRows = computed(() => {
     if (viewFilter.value === "problems") return r.needs_action;
     if (viewFilter.value === "overdue") return r.status === "overdue";
     if (viewFilter.value === "offline") return r.status === "offline";
-    if (viewFilter.value === "mesh_down") return r.status === "online" && !r.mesh_connected && r.mesh_pause_mode !== "permanent";
+    if (viewFilter.value === "mesh_down") return r.status === "online" && !r.mesh_connected && !r.mesh_pause_mode;
     if (viewFilter.value === "mesh_up_overdue") return r.status !== "online" && r.mesh_connected;
     if (viewFilter.value === "healthy") return r.severity === "healthy" || r.severity === "banking_perm";
     return true;
@@ -1020,7 +1027,6 @@ function openAutopilotConfig() {
   if (!adUsername.value && report.value?.autopilot?.ad_username) {
     adUsername.value = report.value.autopilot.ad_username;
   }
-  credInputsUnlocked.value = true;
   showCredPromptDialog.value = true;
 }
 
@@ -1045,7 +1051,6 @@ function onRecoverViaAD(targets: FleetAccessShieldAgentRow[]) {
   if (!serverHasAutopilot && (!adUsername.value.trim() || !adPassword.value)) {
     autopilotConfigOnly.value = false;
     pendingAdTargets.value = [...targets];
-    credInputsUnlocked.value = true;
     showCredPromptDialog.value = true;
     return;
   }

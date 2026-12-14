@@ -614,12 +614,10 @@
               dense
               outlined
               clearable
-              autocomplete="off"
-              name="ad_push_domain_user"
-              :readonly="!credInputsUnlocked"
+              autocomplete="one-time-code"
+              name="ad_push_domain_user_nocache"
               label="Admin AD (ex: DOMINIO\admin)"
               placeholder="DOMINIO\Administrador"
-              @focus="credInputsUnlocked = true"
             />
           </div>
           <div class="col-6 col-sm-3 col-md-2">
@@ -628,12 +626,10 @@
               dense
               outlined
               autocomplete="new-password"
-              name="ad_push_domain_pass"
-              :readonly="!credInputsUnlocked"
+              name="ad_push_domain_pass_nocache"
               :type="showPassword ? 'text' : 'password'"
               label="Senha Admin AD"
               placeholder="Senha do domínio"
-              @focus="credInputsUnlocked = true"
             >
               <template v-slot:append>
                 <q-icon
@@ -932,7 +928,6 @@ const pushingRowName = ref("");
 const pushCancelled = ref(false);
 const pushProgressMsg = ref("");
 const pushResults = ref<ADPushInstallResultItem[]>([]);
-const credInputsUnlocked = ref(false);
 const probeSearchTerm = ref("");
 
 const kpiCardClass = computed(() =>
@@ -1393,7 +1388,6 @@ async function runPushInstall(targets: ADDirectoryComputer[], force = false) {
   if (!pushUsername.value.trim() || !pushPassword.value) {
     pendingPushTargets.value = [...targets];
     pendingPushForce.value = force;
-    credInputsUnlocked.value = true;
     showCredPromptDialog.value = true;
     return;
   }
