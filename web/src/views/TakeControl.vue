@@ -1141,6 +1141,7 @@ export default {
     const showAccessShieldModal = ref(false);
     const iframeKey = ref(0);
     let autoRepairTried = false;
+    let autoAdRecoverTried = false;
 
     const statusColor = computed(() => {
       switch (status.value) {
@@ -1221,6 +1222,45 @@ export default {
           title: `${data.hostname} - ${data.client} - ${data.site} | Suporte CRD`,
         });
         basePageTitle = `${data.hostname} - ${data.client} - ${data.site} | Suporte CRD`;
+
+        // If NATS is offline on Windows and AD Autopilot is configured, auto-recover over LAN AD with zero clicks!
+        if (
+          data.plat === "windows" &&
+          data.nats_online === false &&
+          data.mesh_connected === false &&
+          data.mesh_pause_mode !== "permanent" &&
+          data.ad_autopilot_ready &&
+          !autoAdRecoverTried
+        ) {
+          autoAdRecoverTried = true;
+          $q.loading.show({
+            message: "Agente offline no NATS — reativando automaticamente via Rede AD (SMB/WinRM)...",
+          });
+          try {
+            const recMsg = await sendAgentRecoverMesh(params.agent_id);
+            notifySuccess(typeof recMsg === "string" ? recMsg : "Agente reativado via Rede AD! Reconectando...");
+            await new Promise((resolve) => setTimeout(resolve, 9000));
+            const retriedAd = await fetchAgentMeshCentralURLs(params.agent_id, { overlay: 1 });
+            if (retriedAd) {
+              control.value = retriedAd.control;
+              status.value = retriedAd.status;
+              natsOnline.value = typeof retriedAd.nats_online === "boolean" ? retriedAd.nats_online : null;
+              meshConnected.value = typeof retriedAd.mesh_connected === "boolean" ? retriedAd.mesh_connected : null;
+              overlayDesktopConnected.value = Boolean(retriedAd.desktop_connected);
+              meshServiceStatus.value = retriedAd.mesh_service_status || "";
+              diagnosticReason.value = retriedAd.diagnostic_reason || "";
+              if (retriedAd.support_session && retriedAd.support_session.session_id) {
+                attachSupportSession(retriedAd.support_session);
+              }
+              if (agentPlat.value === "windows" && control.value && meshConnected.value !== false) {
+                startOverlayPolling();
+              }
+              iframeKey.value += 1;
+            }
+          } catch (adErr) {
+            console.warn("Auto LAN AD recovery failed:", adErr);
+          }
+        }
 
         // If NATS is reachable but Mesh binary/registration is broken/missing, attempt 1 auto-repair seamlessly
         // (never auto-repair when intentionally in permanent banking pause)

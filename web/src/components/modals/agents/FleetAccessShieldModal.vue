@@ -184,6 +184,69 @@
           </div>
         </div>
 
+        <!-- Zero-Touch 5-Minute Autopilot Banner -->
+        <div
+          class="row items-center justify-between wrap q-px-sm q-py-xs q-mb-sm"
+          style="border-radius: 8px; gap: 8px"
+          :style="
+            report.autopilot?.ad_configured && report.autopilot?.enabled
+              ? 'background: rgba(101, 155, 94, 0.16); border: 1px solid rgba(153, 221, 200, 0.38)'
+              : 'background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4)'
+          "
+        >
+          <div class="row items-center wrap" style="gap: 8px">
+            <q-icon
+              :name="report.autopilot?.ad_configured && report.autopilot?.enabled ? 'smart_toy' : 'bolt'"
+              size="20px"
+              :style="report.autopilot?.ad_configured && report.autopilot?.enabled ? 'color: #99DDC8' : 'color: #fbbf24'"
+            />
+            <div class="text-caption" style="line-height: 1.35">
+              <b>Piloto Automático 5 min:</b>
+              <span style="color: #95BF74; font-weight: 700"> Online + Mesh ATIVO</span>
+              ({{ report.autopilot?.shielded_count ?? 0 }}/{{ report.counts.total }} com Watchdog HA)
+              &bull;
+              <template v-if="report.autopilot?.ad_configured && report.autopilot?.enabled">
+                <span style="color: #99DDC8; font-weight: 700">
+                  Auto-Cura de Vermelhos (AD) ATIVA ({{ report.autopilot.ad_username }})
+                </span>
+                <span v-if="report.autopilot.last_run" class="text-grey-4">
+                  &bull; Último ciclo: {{ formatBrDateTime(report.autopilot.last_run) }}
+                </span>
+              </template>
+              <template v-else>
+                <span class="text-amber-3 text-weight-bold">
+                  Salve 1x sua conta Admin AD (criptografada) para recuperar PCs vermelhos e abrir Controle Remoto 100% no automático.
+                </span>
+              </template>
+            </div>
+          </div>
+
+          <div class="row items-center no-wrap" style="gap: 6px">
+            <q-btn
+              dense
+              unelevated
+              no-caps
+              size="sm"
+              style="background: #659B5E; color: #fff; font-weight: 700"
+              icon="vpn_key"
+              :label="report.autopilot?.ad_configured ? 'Configurar Piloto AD' : 'Ativar Piloto Automático AD (1x)'"
+              @click="openAutopilotConfig"
+            />
+            <q-btn
+              v-if="report.autopilot?.ad_configured"
+              dense
+              flat
+              no-caps
+              size="sm"
+              color="negative"
+              icon="delete_outline"
+              label="Remover"
+              :loading="autopilotSaving"
+              @click="onClearAutopilot"
+            />
+          </div>
+        </div>
+
         <!-- Search + Filter + Options -->
         <div class="row items-center q-col-gutter-xs">
           <div class="col-12 col-md-4">
@@ -261,7 +324,16 @@
         >
           <template v-slot:body-cell-hostname="props">
             <q-td :props="props">
-              <div class="text-weight-bold">{{ props.row.hostname }}</div>
+              <div class="row items-center no-wrap" style="gap: 6px">
+                <span class="text-weight-bold">{{ props.row.hostname }}</span>
+                <q-badge
+                  v-if="props.row.shielded"
+                  dense
+                  style="background: rgba(101, 155, 94, 0.22); color: #99DDC8; border: 1px solid rgba(153, 221, 200, 0.35); font-size: 10px"
+                >
+                  Watchdog 5m
+                </q-badge>
+              </div>
               <div class="text-caption text-grey-5" style="font-size: 11px">
                 {{ props.row.client }} / {{ props.row.site }}
                 <span v-if="props.row.local_ip"> &bull; {{ props.row.local_ip }}</span>
@@ -626,6 +698,12 @@
               />
             </template>
           </q-input>
+          <q-checkbox
+            v-model="saveCredAsAutopilot"
+            dense
+            size="sm"
+            label="Salvar criptografado no servidor (Piloto Automático 5 min — nunca mais pedir senha)"
+          />
         </q-card-section>
 
         <q-separator />
@@ -636,7 +714,8 @@
             no-caps
             style="background: #659B5E; color: #fff; font-weight: 700"
             icon="healing"
-            label="Recuperar e Blindar Agora"
+            :label="autopilotConfigOnly ? 'Salvar e Ativar Piloto Automático' : 'Recuperar e Blindar Agora'"
+            :loading="autopilotSaving"
             :disable="!adUsername.trim() || !adPassword"
             @click="confirmCredPromptAndRun"
           />
@@ -699,6 +778,9 @@ const showResultsDialog = ref(false);
 
 const showCredPromptDialog = ref(false);
 const pendingAdTargets = ref<FleetAccessShieldAgentRow[]>([]);
+const saveCredAsAutopilot = ref(true);
+const autopilotConfigOnly = ref(false);
+const autopilotSaving = ref(false);
 
 const tablePagination = ref({
   sortBy: "",
@@ -932,9 +1014,36 @@ async function onRecoverViaMesh(targets: FleetAccessShieldAgentRow[]) {
   }
 }
 
+function openAutopilotConfig() {
+  autopilotConfigOnly.value = true;
+  saveCredAsAutopilot.value = true;
+  if (!adUsername.value && report.value?.autopilot?.ad_username) {
+    adUsername.value = report.value.autopilot.ad_username;
+  }
+  credInputsUnlocked.value = true;
+  showCredPromptDialog.value = true;
+}
+
+async function onClearAutopilot() {
+  autopilotSaving.value = true;
+  try {
+    const res = await runFleetAccessShield({ mode: "clear_autopilot" });
+    notifySuccess(res.message);
+    await loadReport();
+  } catch (e: unknown) {
+    notifyError(extractApiError(e, "Erro ao remover credencial do Piloto Automático."));
+  } finally {
+    autopilotSaving.value = false;
+  }
+}
+
 function onRecoverViaAD(targets: FleetAccessShieldAgentRow[]) {
   if (!targets.length) return;
-  if (!adUsername.value.trim() || !adPassword.value) {
+  const serverHasAutopilot = Boolean(
+    report.value?.autopilot?.ad_configured && report.value?.autopilot?.enabled,
+  );
+  if (!serverHasAutopilot && (!adUsername.value.trim() || !adPassword.value)) {
+    autopilotConfigOnly.value = false;
     pendingAdTargets.value = [...targets];
     credInputsUnlocked.value = true;
     showCredPromptDialog.value = true;
@@ -943,10 +1052,35 @@ function onRecoverViaAD(targets: FleetAccessShieldAgentRow[]) {
   executeRecoverViaAD(targets);
 }
 
-function confirmCredPromptAndRun() {
+async function confirmCredPromptAndRun() {
   if (!adUsername.value.trim() || !adPassword.value) return;
+  if (saveCredAsAutopilot.value || autopilotConfigOnly.value) {
+    autopilotSaving.value = true;
+    try {
+      const res = await runFleetAccessShield({
+        mode: "save_autopilot",
+        enabled: true,
+        username: adUsername.value.trim(),
+        password: adPassword.value,
+        probe_agent_id: selectedProbeId.value || undefined,
+        disable_sleep: disableSleep.value,
+        force_unpause_mesh: forceUnpauseMesh.value,
+      });
+      notifySuccess(res.message);
+      await loadReport();
+    } catch (e: unknown) {
+      notifyError(extractApiError(e, "Erro ao salvar Piloto Automático AD."));
+      autopilotSaving.value = false;
+      return;
+    } finally {
+      autopilotSaving.value = false;
+    }
+  }
   showCredPromptDialog.value = false;
-  executeRecoverViaAD(pendingAdTargets.value);
+  if (!autopilotConfigOnly.value && pendingAdTargets.value.length) {
+    executeRecoverViaAD(pendingAdTargets.value);
+  }
+  autopilotConfigOnly.value = false;
 }
 
 async function executeRecoverViaAD(targets: FleetAccessShieldAgentRow[]) {
@@ -969,8 +1103,8 @@ async function executeRecoverViaAD(targets: FleetAccessShieldAgentRow[]) {
         mode: "recover_via_ad",
         agent_ids: batch.map((b) => b.agent_id),
         probe_agent_id: selectedProbeId.value || undefined,
-        username: adUsername.value.trim(),
-        password: adPassword.value,
+        username: adUsername.value.trim() || undefined,
+        password: adPassword.value || undefined,
         force_unpause_mesh: forceUnpauseMesh.value,
         disable_sleep: disableSleep.value,
       });

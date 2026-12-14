@@ -15,11 +15,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
+import os
 import re
 from contextlib import suppress
+from datetime import timedelta
 from typing import Any
 
+from cryptography.fernet import Fernet
+from django.conf import settings
 from django.core.cache import cache
 from django.utils import timezone as djangotime
 from rest_framework.permissions import IsAuthenticated
@@ -1022,6 +1027,259 @@ try {{
     return True, rows, ""
 
 
+# =============================================================================
+# Persistent HA Shield Registry + Fernet-Encrypted AD Autopilot Store
+# =============================================================================
+HA_SHIELD_VERSION = "v2"
+_AUTOPILOT_CRED_FILE = os.path.join(settings.BASE_DIR, "ha_autopilot_cred.enc")
+_SHIELD_REGISTRY_FILE = os.path.join(settings.BASE_DIR, "ha_shield_registry.json")
+
+
+def _get_autopilot_fernet() -> Fernet:
+    raw_key = hashlib.sha256(
+        f"trmm-ha-autopilot::{settings.SECRET_KEY}".encode("utf-8")
+    ).digest()
+    return Fernet(base64.urlsafe_b64encode(raw_key))
+
+
+def _read_shield_registry() -> dict[str, Any]:
+    with suppress(Exception):
+        if os.path.exists(_SHIELD_REGISTRY_FILE):
+            with open(_SHIELD_REGISTRY_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+                if isinstance(data, dict):
+                    data.setdefault("agents", {})
+                    return data
+    return {"agents": {}, "last_run": "", "last_summary": ""}
+
+
+def _write_shield_registry(data: dict[str, Any]) -> None:
+    tmp = f"{_SHIELD_REGISTRY_FILE}.tmp"
+    with suppress(Exception):
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        os.replace(tmp, _SHIELD_REGISTRY_FILE)
+
+
+def _mark_agents_shielded(items: list[tuple[str, str]]) -> None:
+    if not items:
+        return
+    reg = _read_shield_registry()
+    ag_map = reg.setdefault("agents", {})
+    now_iso = djangotime.now().isoformat()
+    for aid, host in items:
+        if aid:
+            ag_map[aid] = {
+                "version": HA_SHIELD_VERSION,
+                "applied_at": now_iso,
+                "hostname": host,
+            }
+    _write_shield_registry(reg)
+
+
+def _is_agent_shield_fresh(reg_agents: dict[str, Any], agent_id: str, max_days: int = 7) -> bool:
+    rec = reg_agents.get(agent_id)
+    if not isinstance(rec, dict) or rec.get("version") != HA_SHIELD_VERSION:
+        return False
+    raw_ts = str(rec.get("applied_at") or "")
+    if not raw_ts:
+        return False
+    with suppress(Exception):
+        dt_obj = djangotime.datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        if djangotime.is_naive(dt_obj):
+            dt_obj = djangotime.make_aware(dt_obj, djangotime.utc)
+        return (djangotime.now() - dt_obj) < timedelta(days=max_days)
+    return False
+
+
+def load_ad_autopilot_config() -> dict[str, Any]:
+    default_cfg = {
+        "enabled": True,
+        "username": "",
+        "password": "",
+        "probe_agent_id": "",
+        "disable_sleep": True,
+        "force_unpause_mesh": False,
+        "updated_at": "",
+        "updated_by": "",
+    }
+    if not os.path.exists(_AUTOPILOT_CRED_FILE):
+        return default_cfg
+    try:
+        with open(_AUTOPILOT_CRED_FILE, "rb") as fh:
+            token = fh.read().strip()
+        if not token:
+            return default_cfg
+        raw = _get_autopilot_fernet().decrypt(token)
+        parsed = json.loads(raw.decode("utf-8"))
+        if isinstance(parsed, dict):
+            default_cfg.update(parsed)
+            return default_cfg
+    except Exception:
+        return default_cfg
+    return default_cfg
+
+
+def save_ad_autopilot_config(
+    *,
+    enabled: bool = True,
+    username: str = "",
+    password: str | None = None,
+    probe_agent_id: str = "",
+    disable_sleep: bool = True,
+    force_unpause_mesh: bool = False,
+    updated_by: str = "",
+) -> dict[str, Any]:
+    existing = load_ad_autopilot_config()
+    eff_user = username.strip() if username is not None else existing.get("username", "")
+    eff_pass = (
+        password
+        if (password is not None and password != "")
+        else existing.get("password", "")
+    )
+    payload = {
+        "enabled": bool(enabled),
+        "username": eff_user,
+        "password": eff_pass,
+        "probe_agent_id": str(probe_agent_id or existing.get("probe_agent_id") or "").strip(),
+        "disable_sleep": bool(disable_sleep),
+        "force_unpause_mesh": bool(force_unpause_mesh),
+        "updated_at": djangotime.now().isoformat(),
+        "updated_by": str(updated_by or existing.get("updated_by") or ""),
+    }
+    enc = _get_autopilot_fernet().encrypt(
+        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    )
+    tmp = f"{_AUTOPILOT_CRED_FILE}.tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(enc)
+    with suppress(Exception):
+        os.chmod(tmp, 0o600)
+    os.replace(tmp, _AUTOPILOT_CRED_FILE)
+    return get_ad_autopilot_public_status()
+
+
+def clear_ad_autopilot_config() -> dict[str, Any]:
+    with suppress(Exception):
+        if os.path.exists(_AUTOPILOT_CRED_FILE):
+            os.remove(_AUTOPILOT_CRED_FILE)
+    return get_ad_autopilot_public_status()
+
+
+def ad_autopilot_is_ready() -> bool:
+    cfg = load_ad_autopilot_config()
+    return bool(cfg.get("enabled") and cfg.get("username") and cfg.get("password"))
+
+
+def get_ad_autopilot_public_status() -> dict[str, Any]:
+    cfg = load_ad_autopilot_config()
+    reg = _read_shield_registry()
+    reg_agents = reg.get("agents") or {}
+    shielded_count = sum(
+        1 for aid in reg_agents if _is_agent_shield_fresh(reg_agents, aid, max_days=30)
+    )
+    return {
+        "enabled": bool(cfg.get("enabled", True)),
+        "ad_configured": bool(cfg.get("username") and cfg.get("password")),
+        "ad_username": str(cfg.get("username") or ""),
+        "probe_agent_id": str(cfg.get("probe_agent_id") or ""),
+        "disable_sleep": bool(cfg.get("disable_sleep", True)),
+        "force_unpause_mesh": bool(cfg.get("force_unpause_mesh", False)),
+        "updated_at": str(cfg.get("updated_at") or ""),
+        "updated_by": str(cfg.get("updated_by") or ""),
+        "shielded_count": shielded_count,
+        "last_run": str(reg.get("last_run") or ""),
+        "last_summary": str(reg.get("last_summary") or ""),
+        "interval_minutes": 5,
+    }
+
+
+def _pick_system_domain_probe(preferred_agent_id: str = "") -> Agent | None:
+    win_agents = list(
+        Agent.objects.defer(*AGENT_DEFER)
+        .filter(plat=AgentPlat.WINDOWS)
+        .order_by("-last_seen")
+    )
+    online_win = [a for a in win_agents if a.status == AGENT_STATUS_ONLINE]
+    if not online_win:
+        return None
+    if preferred_agent_id:
+        for ag in online_win:
+            if ag.agent_id == preferred_agent_id:
+                return ag
+
+    def _score(ag: Agent) -> tuple[int, int, int]:
+        wmi = ag.wmi_detail or {}
+        comp = wmi.get("comp_sys") if isinstance(wmi, dict) else None
+        if isinstance(comp, list) and comp:
+            comp = comp[0]
+        if isinstance(comp, list) and comp:
+            comp = comp[0]
+        in_dom = bool(isinstance(comp, dict) and comp.get("PartOfDomain"))
+        role = int(comp.get("DomainRole") or 0) if isinstance(comp, dict) else 0
+        is_dc = 1 if role in (4, 5) else 0
+        is_srv = 1 if ag.monitoring_type == "server" else 0
+        return (is_dc, 1 if in_dom else 0, is_srv)
+
+    online_win.sort(key=_score, reverse=True)
+    return online_win[0]
+
+
+def recover_single_agent_via_ad_autopilot(agent: Agent) -> tuple[bool, str, dict[str, Any]]:
+    """
+    Zero-touch LAN AD recovery for a single offline/overdue Windows agent using the
+    Fernet-encrypted AD Autopilot credential (used by TakeControl auto-recovery & Recover Mesh fallback).
+    """
+    if agent.plat != AgentPlat.WINDOWS:
+        return False, "Recuperação LAN AD disponível apenas para Windows.", {}
+    cfg = load_ad_autopilot_config()
+    if not (cfg.get("enabled") and cfg.get("username") and cfg.get("password")):
+        return False, "Piloto Automático AD ainda não possui conta Admin AD configurada.", {}
+    probe = _pick_system_domain_probe(str(cfg.get("probe_agent_id") or ""))
+    if not probe:
+        return False, "Nenhum agente Windows online disponível como ponte LAN no domínio.", {}
+
+    ps_script = build_windows_ha_shield_ps1(
+        force_unpause_mesh=bool(cfg.get("force_unpause_mesh", False)),
+        disable_sleep=bool(cfg.get("disable_sleep", True)),
+        result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
+    )
+    shield_b64 = base64.b64encode(ps_script.encode("utf-8")).decode("ascii")
+    ok_lan, lan_results, err_msg = _run_lan_shield_via_probe(
+        probe,
+        targets=[
+            {
+                "agent_id": agent.agent_id,
+                "hostname": agent.hostname,
+                "ip": _agent_primary_local_ip(agent),
+            }
+        ],
+        shield_b64=shield_b64,
+        username=str(cfg.get("username") or ""),
+        password=str(cfg.get("password") or ""),
+    )
+    if not ok_lan or not lan_results:
+        return False, err_msg or "Falha na recuperação automática via LAN AD.", {}
+
+    item = lan_results[0]
+    if item.get("success"):
+        live_nid = str(item.get("mesh_node_id") or "").strip()
+        if live_nid and len(live_nid) >= 32 and agent.mesh_node_id != live_nid:
+            with suppress(Exception):
+                agent.mesh_node_id = live_nid
+                agent.save(update_fields=["mesh_node_id"])
+                sync_mesh_perms_task.delay()
+        clear_agent_mesh_pause_record(agent.agent_id)
+        _mark_agents_shielded([(agent.agent_id, agent.hostname)])
+        causes = "; ".join(item.get("causes") or [])
+        return (
+            True,
+            f"Reativado automaticamente via Rede AD ({item.get('method', 'LAN')}): {item.get('detail') or causes}",
+            item,
+        )
+    return False, str(item.get("detail") or "Computador não respondeu na rede LAN."), item
+
+
 class FleetAccessShieldView(APIView):
     """
     GET  /agents/fleet-access-shield/  -> Real-time Fleet NATS + MeshCentral connectivity health & root-cause matrix
@@ -1041,6 +1299,8 @@ class FleetAccessShieldView(APIView):
             .order_by("hostname")
         )
         pause_map = get_mesh_pause_map()
+        shield_reg = _read_shield_registry()
+        shield_reg_agents = shield_reg.get("agents") or {}
 
         mesh_live = {"mesh_reachable": False, "nodes": {}}
         with suppress(Exception):
@@ -1138,6 +1398,7 @@ class FleetAccessShieldView(APIView):
                     "mesh_node_found": mesh_found,
                     "mesh_connected": mesh_conn,
                     "mesh_pause_mode": p_mode,
+                    "shielded": _is_agent_shield_fresh(shield_reg_agents, ag.agent_id, max_days=30),
                     "severity": severity,
                     "issue": issue,
                     "needs_action": severity in ("critical", "critical_mesh_up", "warning", "warning_mesh_up", "mesh_down"),
@@ -1161,6 +1422,7 @@ class FleetAccessShieldView(APIView):
             {
                 "mesh_reachable": mesh_reachable,
                 "counts": counts,
+                "autopilot": get_ad_autopilot_public_status(),
                 "agents": rows,
                 "probe_agent": {
                     "agent_id": probe.agent_id,
@@ -1187,6 +1449,57 @@ class FleetAccessShieldView(APIView):
         if not isinstance(requested_ids, list):
             requested_ids = []
         requested_set = {str(x).strip() for x in requested_ids if str(x).strip()}
+
+        if mode == "save_autopilot":
+            if not _has_perm(request, "can_manage_agents"):
+                return notify_error("Permissão insuficiente para configurar o Piloto Automático AD.")
+            ap_enabled = bool(request.data.get("enabled", True))
+            ap_user = str(request.data.get("username") or "").strip()
+            ap_pass = request.data.get("password")
+            ap_probe = str(request.data.get("probe_agent_id") or "").strip()
+            existing_ap = load_ad_autopilot_config()
+            if ap_enabled and not (ap_user or existing_ap.get("username")):
+                return notify_error("Informe o usuário Admin do AD para ativar a recuperação automática.")
+            if ap_enabled and not (ap_pass or existing_ap.get("password")):
+                return notify_error("Informe a senha Admin do AD para ativar a recuperação automática.")
+            pub = save_ad_autopilot_config(
+                enabled=ap_enabled,
+                username=ap_user or str(existing_ap.get("username") or ""),
+                password=str(ap_pass) if ap_pass else None,
+                probe_agent_id=ap_probe,
+                disable_sleep=disable_sleep,
+                force_unpause_mesh=force_unpause_mesh,
+                updated_by=request.user.username,
+            )
+            with suppress(Exception):
+                from agents.tasks import auto_heal_mesh_and_overdue_agents_task
+
+                auto_heal_mesh_and_overdue_agents_task.delay()
+            with suppress(Exception):
+                AuditLog.objects.create(
+                    username=request.user.username,
+                    object_type="core",
+                    action=AuditActionType.MODIFY,
+                    message=f"{request.user.username} configurou Piloto Automático HA do AD (criptografado, 5 min).",
+                    debug_info={"ip": getattr(request, "_client_ip", ""), "enabled": ap_enabled, "ad_user": pub["ad_username"]},
+                )
+            return Response(
+                {
+                    "mode": mode,
+                    "autopilot": pub,
+                    "message": "Piloto Automático 100% ATIVADO! Conta AD salva com criptografia Fernet e varredura imediata disparada em segundo plano (roda a cada 5 min).",
+                }
+            )
+
+        if mode == "clear_autopilot":
+            pub = clear_ad_autopilot_config()
+            return Response(
+                {
+                    "mode": mode,
+                    "autopilot": pub,
+                    "message": "Credencial AD do Piloto Automático removida do servidor.",
+                }
+            )
 
         if mode == "reload_nats_ha":
             try:
@@ -1301,11 +1614,13 @@ class FleetAccessShieldView(APIView):
             agent_map = {a.agent_id: a for a in targets}
             now_ts = djangotime.now()
             any_node_updated = False
+            shielded_ok: list[tuple[str, str]] = []
             for r in results:
                 ag = agent_map.get(r["agent_id"])
                 if not ag:
                     continue
                 if r.get("success"):
+                    shielded_ok.append((ag.agent_id, ag.hostname))
                     ag.last_seen = now_ts
                     update_fields = ["last_seen"]
                     live_nid = str(r.get("mesh_node_id") or "").strip()
@@ -1324,6 +1639,7 @@ class FleetAccessShieldView(APIView):
                             updated_by=request.user.username,
                         )
 
+            _mark_agents_shielded(shielded_ok)
             if any_node_updated or results:
                 with suppress(Exception):
                     sync_mesh_perms_task.delay()
@@ -1454,8 +1770,13 @@ class FleetAccessShieldView(APIView):
             username = str(request.data.get("username") or "").strip()
             password = str(request.data.get("password") or "")
             if not username or not password:
+                saved_ap = load_ad_autopilot_config()
+                if saved_ap.get("enabled") and saved_ap.get("username") and saved_ap.get("password"):
+                    username = str(saved_ap["username"])
+                    password = str(saved_ap["password"])
+            if not username or not password:
                 return notify_error(
-                    "Informe um usuário e senha de Administrador do Domínio (AD) para acessar os computadores vermelhos pela rede."
+                    "Informe um usuário e senha de Administrador do Domínio (AD) ou salve no Piloto Automático para acessar os computadores vermelhos pela rede."
                 )
 
             raw_hosts = request.data.get("hostnames") or []
@@ -1543,10 +1864,12 @@ class FleetAccessShieldView(APIView):
             # Sync any live mesh_node_id returned from recovered machines & clear temp pause records
             by_aid = {a.agent_id: a for a in agents}
             any_synced = False
+            shielded_lan: list[tuple[str, str]] = []
             for r in lan_results:
                 aid = str(r.get("agent_id") or "")
                 ag = by_aid.get(aid)
                 if ag and r.get("success"):
+                    shielded_lan.append((ag.agent_id, ag.hostname))
                     live_nid = str(r.get("mesh_node_id") or "").strip()
                     if live_nid and len(live_nid) >= 32 and ag.mesh_node_id != live_nid:
                         with suppress(Exception):
@@ -1554,6 +1877,7 @@ class FleetAccessShieldView(APIView):
                             ag.save(update_fields=["mesh_node_id"])
                             any_synced = True
                     clear_agent_mesh_pause_record(ag.agent_id)
+            _mark_agents_shielded(shielded_lan)
             if any_synced:
                 with suppress(Exception):
                     sync_mesh_perms_task.delay()
@@ -1593,89 +1917,284 @@ class FleetAccessShieldView(APIView):
 
 def run_autonomous_fleet_access_heal() -> str:
     """
-    Periodic Celery Beat self-healer (every 10 minutes):
-      1. Queries MeshCentral live state in ONE fast WebSocket call.
-      2. For any Overdue/Offline agent whose Mesh Agent IS connected: restarts tacticalrmm via MeshCentral.
-      3. For any Online Windows agent whose Mesh Agent is disconnected (and NOT in permanent banking pause):
-         wakes Mesh Agent in Automatic mode via non-blocking NATS command.
-    Uses a 15-minute Redis cooldown per agent so it never flaps or floods.
+    100% Zero-Touch Autonomous Celery Beat Autopilot (runs every 5 minutes):
+      0. Ensures nats-rmm.conf has HA keepalive settings (ping_interval 30s / write_deadline 15s).
+      1. Pings overdue/offline agents via NATS concurrently -> flips falsely-red alive PCs back to GREEN.
+      2. Auto-rolls out the full HA Access Shield (5-min local Watchdog + Boot + Defender exclusions +
+         Firewall TCP 443 + AC sleep off + Mesh Automatic + infinite sc failure) to up to 25 unshielded
+         online Windows agents per tick (entire fleet shielded automatically with ZERO clicks!).
+      3. Resurrects Overdue/Offline agents whose Mesh Agent IS connected via MeshCentral (with Watchdog).
+      4. Repairs/restarts disconnected Mesh Agents on online Windows PCs (excluding permanent banking pause).
+      5. When encrypted AD Autopilot credentials are configured: automatically recovers up to 15
+         Overdue/Offline Windows PCs over LAN (WinRM / SMB ADMIN$+SchTasks / WMI) using an online domain probe!
+      6. Auto-cleans dead offline/overdue duplicate agent rows when an online duplicate exists in the same site.
     """
-    from agents.utils import _WINDOWS_MESH_WAKE_CMD
+    from agents.views_enhanced import _wrap_ps_utf8_b64
 
+    # Stage 0: Ensure NATS HA config is active
+    nats_conf_path = os.path.join(settings.BASE_DIR, "nats-rmm.conf")
+    with suppress(Exception):
+        if os.path.exists(nats_conf_path):
+            with open(nats_conf_path, "r", encoding="utf-8") as fh:
+                nc_raw = fh.read()
+            if '"ping_interval"' not in nc_raw:
+                reload_nats()
+
+    ap_cfg = load_ad_autopilot_config()
+    disable_sleep = bool(ap_cfg.get("disable_sleep", True))
+    force_unpause = bool(ap_cfg.get("force_unpause_mesh", False))
+
+    agents = list(
+        Agent.objects.defer(*AGENT_DEFER).select_related("site").all()
+    )
+    if not agents:
+        return "no_agents"
+
+    # Stage 1: Auto-wake false-overdue / false-offline agents via concurrent NATS ping
+    disconnected_list = [a for a in agents if a.status != AGENT_STATUS_ONLINE]
+    woken_nats = 0
+    if disconnected_list:
+        async def _ping_disconnected(ag_list: list[Agent]) -> list[Agent]:
+            sem = asyncio.Semaphore(35)
+            alive: list[Agent] = []
+
+            async def _one(ag: Agent) -> None:
+                async with sem:
+                    res = "timeout"
+                    with suppress(Exception):
+                        res = await ag.nats_cmd({"func": "ping"}, timeout=2.5)
+                    if res == "pong":
+                        alive.append(ag)
+
+            await asyncio.gather(*[_one(a) for a in ag_list])
+            return alive
+
+        with suppress(Exception):
+            alive_now = asyncio.run(_ping_disconnected(disconnected_list))
+            now_ts = djangotime.now()
+            for ag in alive_now:
+                ag.last_seen = now_ts
+                with suppress(Exception):
+                    ag.save(update_fields=["last_seen"])
+                    woken_nats += 1
+
+    # Query live MeshCentral nodes in ONE fast WebSocket call
     uri = ""
+    mesh_live: dict[str, Any] = {"mesh_reachable": False, "nodes": {}}
     with suppress(Exception):
         uri = get_mesh_ws_url()
-    if not uri:
-        return "mesh_not_configured"
-
-    mesh_live = get_all_mesh_nodes_live_map(uri, open_timeout=3.0)
-    if not mesh_live.get("mesh_reachable"):
-        return "mesh_unreachable"
+        if uri:
+            mesh_live = get_all_mesh_nodes_live_map(uri, open_timeout=3.0)
+    mesh_reachable = bool(mesh_live.get("mesh_reachable"))
     mesh_nodes: dict[str, dict[str, Any]] = mesh_live.get("nodes") or {}
     pause_map = get_mesh_pause_map()
+    reg = _read_shield_registry()
+    reg_agents = reg.setdefault("agents", {})
 
-    agents = list(Agent.objects.defer(*AGENT_DEFER).all())
-    resurrected_tac = 0
-    woken_mesh = 0
-
-    win_tac_heal = (
-        "sc.exe config tacticalrmm start= auto 2>&1 | Out-Null; "
-        "sc.exe failure tacticalrmm reset= 0 actions= restart/5000/restart/15000/restart/30000 2>&1 | Out-Null; "
-        "try { Restart-Service -Name tacticalrmm -Force -ErrorAction Stop } "
-        "catch { Stop-Process -Name tacticalrmm -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; Start-Service -Name tacticalrmm -ErrorAction SilentlyContinue }"
-    )
-    win_mesh_auto_wake = (
-        "sc.exe config 'Mesh Agent' start= auto 2>&1 | Out-Null; "
-        "sc.exe failure 'Mesh Agent' reset= 0 actions= restart/5000/restart/15000/restart/30000 2>&1 | Out-Null; "
-        + _WINDOWS_MESH_WAKE_CMD
-    )
-
+    # Stage 2 + 4: Auto-shield unshielded online Windows agents AND repair online agents with disconnected Mesh
+    shield_targets: list[Agent] = []
     for ag in agents:
+        if ag.plat != AgentPlat.WINDOWS or ag.status != AGENT_STATUS_ONLINE:
+            continue
+        p_rec = pause_map.get(ag.agent_id) or {}
+        p_mode = str(p_rec.get("mode") or "")
         hex_nid = ag.hex_mesh_node_id
         m_info = mesh_nodes.get(hex_nid) if (hex_nid and hex_nid != "error") else None
         mesh_conn = bool(m_info.get("connected")) if m_info else False
-        p_rec = pause_map.get(ag.agent_id) or {}
-        p_mode = str(p_rec.get("mode") or "")
 
-        # Case 1: Tactical is Overdue/Offline, BUT MeshCentral IS connected -> resurrect Tactical via Mesh!
-        if ag.status != AGENT_STATUS_ONLINE and mesh_conn:
-            cd_key = f"ha_heal:tac:{ag.agent_id}"
+        is_fresh = _is_agent_shield_fresh(reg_agents, ag.agent_id, max_days=7)
+        mesh_needs_fix = mesh_reachable and (not mesh_conn) and (p_mode != "permanent" or force_unpause)
+        if (not is_fresh) or mesh_needs_fix:
+            cd_key = f"ha_heal:shield:{ag.agent_id}"
             if not cache.get(cd_key):
-                cache.set(cd_key, 1, timeout=900)
-                with suppress(Exception):
-                    if ag.plat == AgentPlat.WINDOWS:
-                        cmd, shell = win_tac_heal, 2
-                    elif ag.plat == AgentPlat.DARWIN:
-                        cmd, shell = "launchctl kickstart -k system/tacticalagent", 3
-                    else:
-                        cmd, shell = "systemctl restart tacticalagent.service", 3
-                    asyncio.run(send_command_with_mesh(cmd, uri, ag.mesh_node_id, shell, 0))
-                    resurrected_tac += 1
+                shield_targets.append(ag)
+                if len(shield_targets) >= 25:
+                    break
 
-        # Case 2: Tactical is Online, Mesh is disconnected, and NOT in permanent banking pause -> wake Mesh!
-        elif (
-            ag.status == AGENT_STATUS_ONLINE
-            and ag.plat == AgentPlat.WINDOWS
-            and not mesh_conn
-            and p_mode != "permanent"
-        ):
-            cd_key = f"ha_heal:mesh:{ag.agent_id}"
-            if not cache.get(cd_key):
-                cache.set(cd_key, 1, timeout=900)
-                with suppress(Exception):
-                    asyncio.run(
-                        ag.nats_cmd(
+    shielded_online = 0
+    any_node_updated = False
+    if shield_targets:
+        ps_script = build_windows_ha_shield_ps1(
+            force_unpause_mesh=force_unpause,
+            disable_sleep=disable_sleep,
+        )
+        wrapped = _wrap_ps_utf8_b64(ps_script)
+
+        async def _auto_shield_batch(ag_list: list[Agent]) -> list[tuple[Agent, dict[str, Any]]]:
+            sem = asyncio.Semaphore(12)
+
+            async def _one(ag: Agent) -> tuple[Agent, dict[str, Any]]:
+                async with sem:
+                    cache.set(f"ha_heal:shield:{ag.agent_id}", 1, timeout=900)
+                    raw = "timeout"
+                    with suppress(Exception):
+                        raw = await ag.nats_cmd(
                             {
-                                "func": "rawcmd",
-                                "timeout": 15,
-                                "payload": {
-                                    "command": win_mesh_auto_wake,
-                                    "shell": "powershell",
-                                },
+                                "func": "runscriptfull",
+                                "timeout": 45,
+                                "script_args": [],
+                                "payload": {"code": wrapped, "shell": "powershell"},
+                                "run_as_user": False,
+                                "env_vars": [],
                             },
-                            wait=False,
+                            timeout=50,
                         )
-                    )
-                    woken_mesh += 1
+                    return ag, _parse_shield_json_output(raw)
 
-    return f"resurrected_tac={resurrected_tac} woken_mesh={woken_mesh}"
+            return await asyncio.gather(*[_one(a) for a in ag_list])
+
+        with suppress(Exception):
+            batch_res = asyncio.run(_auto_shield_batch(shield_targets))
+            now_ts = djangotime.now()
+            newly_shielded: list[tuple[str, str]] = []
+            for ag, parsed in batch_res:
+                if parsed and parsed.get("ok"):
+                    shielded_online += 1
+                    newly_shielded.append((ag.agent_id, ag.hostname))
+                    ag.last_seen = now_ts
+                    u_fields = ["last_seen"]
+                    live_nid = str(parsed.get("mesh_node_id") or "").strip()
+                    if live_nid and len(live_nid) >= 32 and ag.mesh_node_id != live_nid:
+                        ag.mesh_node_id = live_nid
+                        u_fields.append("mesh_node_id")
+                        any_node_updated = True
+                    with suppress(Exception):
+                        ag.save(update_fields=u_fields)
+                    if not parsed.get("mesh_paused_perm"):
+                        clear_agent_mesh_pause_record(ag.agent_id)
+            _mark_agents_shielded(newly_shielded)
+
+    # Stage 3: Resurrect Overdue/Offline agents whose Mesh Agent IS connected via MeshCentral
+    resurrected_mesh = 0
+    if uri and mesh_reachable:
+        ps_mesh_script = build_windows_ha_shield_ps1(
+            force_unpause_mesh=force_unpause,
+            disable_sleep=disable_sleep,
+        )
+        ps_mesh_b64 = base64.b64encode(ps_mesh_script.encode("utf-8")).decode("ascii")
+        win_mesh_cmd = (
+            f"$c=[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{ps_mesh_b64}')); "
+            "& ([scriptblock]::Create($c))"
+        )
+        for ag in agents:
+            if ag.status == AGENT_STATUS_ONLINE:
+                continue
+            hex_nid = ag.hex_mesh_node_id
+            m_info = mesh_nodes.get(hex_nid) if (hex_nid and hex_nid != "error") else None
+            if not (m_info and m_info.get("connected")):
+                continue
+            cd_key = f"ha_heal:tac:{ag.agent_id}"
+            if cache.get(cd_key):
+                continue
+            cache.set(cd_key, 1, timeout=900)
+            with suppress(Exception):
+                if ag.plat == AgentPlat.WINDOWS:
+                    cmd, shell = win_mesh_cmd, 2
+                elif ag.plat == AgentPlat.DARWIN:
+                    cmd, shell = "launchctl kickstart -k system/tacticalagent", 3
+                else:
+                    cmd, shell = "systemctl restart tacticalagent.service", 3
+                asyncio.run(send_command_with_mesh(cmd, uri, ag.mesh_node_id, shell, 0))
+                resurrected_mesh += 1
+
+    # Stage 5: Automatic LAN AD Recovery for Overdue/Offline Windows PCs when encrypted AD Autopilot is configured
+    recovered_ad = 0
+    if ap_cfg.get("enabled") and ap_cfg.get("username") and ap_cfg.get("password"):
+        probe = _pick_system_domain_probe(str(ap_cfg.get("probe_agent_id") or ""))
+        if probe:
+            ad_targets: list[dict[str, str]] = []
+            by_aid: dict[str, Agent] = {}
+            seen_h: set[str] = set()
+            # Prioritize Overdue first, then Offline
+            offline_win = [
+                a for a in agents
+                if a.plat == AgentPlat.WINDOWS and a.status != AGENT_STATUS_ONLINE
+            ]
+            offline_win.sort(key=lambda x: (0 if x.status == AGENT_STATUS_OVERDUE else 1, (x.hostname or "").lower()))
+            for ag in offline_win:
+                cd_key = f"ha_heal:ad:{ag.agent_id}"
+                if cache.get(cd_key):
+                    continue
+                hkey = (ag.hostname or "").strip().upper()
+                if not hkey or hkey in seen_h:
+                    continue
+                seen_h.add(hkey)
+                cache.set(cd_key, 1, timeout=1500)  # 25-min cooldown per offline/red host
+                by_aid[ag.agent_id] = ag
+                ad_targets.append(
+                    {
+                        "agent_id": ag.agent_id,
+                        "hostname": ag.hostname,
+                        "ip": _agent_primary_local_ip(ag),
+                    }
+                )
+                if len(ad_targets) >= 15:
+                    break
+
+            if ad_targets:
+                ps_lan = build_windows_ha_shield_ps1(
+                    force_unpause_mesh=force_unpause,
+                    disable_sleep=disable_sleep,
+                    result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
+                )
+                lan_b64 = base64.b64encode(ps_lan.encode("utf-8")).decode("ascii")
+                ok_lan, lan_rows, _ = _run_lan_shield_via_probe(
+                    probe,
+                    targets=ad_targets,
+                    shield_b64=lan_b64,
+                    username=str(ap_cfg["username"]),
+                    password=str(ap_cfg["password"]),
+                )
+                if ok_lan and lan_rows:
+                    shielded_lan: list[tuple[str, str]] = []
+                    for r in lan_rows:
+                        ag = by_aid.get(str(r.get("agent_id") or ""))
+                        if ag and r.get("success"):
+                            recovered_ad += 1
+                            shielded_lan.append((ag.agent_id, ag.hostname))
+                            live_nid = str(r.get("mesh_node_id") or "").strip()
+                            if live_nid and len(live_nid) >= 32 and ag.mesh_node_id != live_nid:
+                                with suppress(Exception):
+                                    ag.mesh_node_id = live_nid
+                                    ag.save(update_fields=["mesh_node_id"])
+                                    any_node_updated = True
+                            clear_agent_mesh_pause_record(ag.agent_id)
+                    _mark_agents_shielded(shielded_lan)
+
+    if any_node_updated or shielded_online or recovered_ad:
+        with suppress(Exception):
+            sync_mesh_perms_task.delay()
+
+    # Stage 6: Auto-deduplicate dead offline/overdue duplicate hostnames when a healthy online agent exists
+    deduped = 0
+    with suppress(Exception):
+        by_site_host: dict[tuple[int, str], list[Agent]] = {}
+        for ag in Agent.objects.defer(*AGENT_DEFER).all():
+            key = (ag.site_id, (ag.hostname or "").strip().lower())
+            if key[1]:
+                by_site_host.setdefault(key, []).append(ag)
+        for group in by_site_host.values():
+            if len(group) < 2:
+                continue
+            group.sort(
+                key=lambda x: (
+                    1 if x.status == AGENT_STATUS_ONLINE else 0,
+                    x.last_seen or djangotime.datetime.min.replace(tzinfo=djangotime.utc),
+                ),
+                reverse=True,
+            )
+            if group[0].status == AGENT_STATUS_ONLINE:
+                for stale in group[1:]:
+                    if stale.status != AGENT_STATUS_ONLINE:
+                        stale.delete()
+                        deduped += 1
+
+    summary = (
+        f"nats_woken={woken_nats} shielded_online={shielded_online} "
+        f"resurrected_mesh={resurrected_mesh} recovered_ad={recovered_ad} deduped={deduped}"
+    )
+    reg_after = _read_shield_registry()
+    reg_after["last_run"] = djangotime.now().isoformat()
+    reg_after["last_summary"] = summary
+    _write_shield_registry(reg_after)
+    return summary

@@ -1771,6 +1771,21 @@ export function getEntityBadgeColor(name?: string | null): string {
   return ENTITY_BADGE_PALETTE[hash % ENTITY_BADGE_PALETTE.length];
 }
 
+export interface FleetAccessShieldAutopilotStatus {
+  enabled: boolean;
+  ad_configured: boolean;
+  ad_username: string;
+  probe_agent_id: string;
+  disable_sleep: boolean;
+  force_unpause_mesh: boolean;
+  updated_at: string;
+  updated_by: string;
+  shielded_count: number;
+  last_run: string;
+  last_summary: string;
+  interval_minutes: number;
+}
+
 export interface FleetAccessShieldAgentRow {
   agent_id: string;
   hostname: string;
@@ -1787,6 +1802,7 @@ export interface FleetAccessShieldAgentRow {
   mesh_node_found: boolean;
   mesh_connected: boolean;
   mesh_pause_mode: string;
+  shielded?: boolean;
   severity:
     | "critical_mesh_up"
     | "critical"
@@ -1816,6 +1832,7 @@ export interface FleetAccessShieldCounts {
 export interface FleetAccessShieldReport {
   mesh_reachable: boolean;
   counts: FleetAccessShieldCounts;
+  autopilot?: FleetAccessShieldAutopilotStatus;
   agents: FleetAccessShieldAgentRow[];
   probe_agent: { agent_id: string; hostname: string } | null;
   available_probes: ADDirectoryProbeAgent[];
@@ -1843,6 +1860,7 @@ export interface FleetAccessShieldRunResponse {
   probe?: string;
   total?: number;
   succeeded?: number;
+  autopilot?: FleetAccessShieldAutopilotStatus;
   results?: FleetAccessShieldResultItem[];
   message: string;
 }
@@ -1853,7 +1871,14 @@ export async function fetchFleetAccessShield(): Promise<FleetAccessShieldReport>
 }
 
 export async function runFleetAccessShield(payload: {
-  mode: "shield_online" | "recover_via_mesh" | "recover_via_ad" | "reload_nats_ha";
+  mode:
+    | "shield_online"
+    | "recover_via_mesh"
+    | "recover_via_ad"
+    | "reload_nats_ha"
+    | "save_autopilot"
+    | "clear_autopilot";
+  enabled?: boolean;
   agent_ids?: string[];
   hostnames?: string[];
   probe_agent_id?: string;

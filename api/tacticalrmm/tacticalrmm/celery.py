@@ -67,7 +67,7 @@ app.conf.beat_schedule = {
     },
     "auto-heal-mesh-and-overdue-agents": {
         "task": "agents.tasks.auto_heal_mesh_and_overdue_agents_task",
-        "schedule": crontab(minute="*/10"),
+        "schedule": crontab(minute="*/5"),
     },
     "cache-db-fields-task": {
         "task": "core.tasks.cache_db_fields_task",

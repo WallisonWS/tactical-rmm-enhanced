@@ -693,6 +693,8 @@ class AgentMeshCentral(APIView):
                 )
                 support_session = serialize_session_for_tech(created_sess)
 
+        from agents.access_shield import ad_autopilot_is_ready
+
         ret = {
             "hostname": agent.hostname,
             "control": control,
@@ -711,6 +713,7 @@ class AgentMeshCentral(APIView):
             "mesh_pause_info": existing_pause,
             "support_session": support_session,
             "needs_recovery": conn_info["needs_recovery"],
+            "ad_autopilot_ready": ad_autopilot_is_ready(),
             "diagnostic_reason": conn_info["diagnostic_reason"],
             "mesh_node_id": agent.mesh_node_id or "",
             "monitoring_type": agent.monitoring_type,
@@ -954,6 +957,21 @@ class AgentMeshCentral(APIView):
         data = {"func": "recover", "payload": {"mode": "mesh"}}
         r = asyncio.run(agent.nats_cmd(data, timeout=90))
         if r != "ok":
+            # Automatic zero-touch LAN AD fallback when NATS is unreachable on Windows
+            if agent.plat == AgentPlat.WINDOWS:
+                from agents.access_shield import (
+                    ad_autopilot_is_ready,
+                    recover_single_agent_via_ad_autopilot,
+                )
+
+                if ad_autopilot_is_ready():
+                    ok_ad, msg_ad, _ = recover_single_agent_via_ad_autopilot(agent)
+                    if ok_ad:
+                        sync_mesh_perms_task.delay()
+                        return Response(msg_ad)
+                    return notify_error(
+                        f"NATS inacessível e recuperação automática via Rede AD falhou: {msg_ad}"
+                    )
             return notify_error("Unable to contact the agent")
 
         # Refresh agent's mesh_node_id from DB in case SyncMeshNodeID updated it during recovery,
