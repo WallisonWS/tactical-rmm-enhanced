@@ -1245,7 +1245,7 @@ def install_agent(request):
     distro = request.data.get("distro", "universal")
     raw_agent_type = request.data.get("agenttype") or "workstation"
     effective_agent_type = "workstation" if raw_agent_type == "both" else raw_agent_type
-    banking_safe = bool(request.data.get("banking_safe", raw_agent_type in ("workstation", "both")))
+    banking_safe = bool(request.data.get("banking_safe", False))
 
     if not _has_perm_on_site(request.user, site_id):
         raise PermissionDenied()

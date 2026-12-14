@@ -249,6 +249,63 @@ def _extract_desktop_sessions(node: dict[str, Any]) -> tuple[dict[str, Any], int
     return kvm_raw, kvm_count, kvm_count > 0
 
 
+async def a_get_all_mesh_nodes_live_map(
+    uri: str,
+    *,
+    open_timeout: float = 3.0,
+) -> dict[str, Any]:
+    """
+    Fetch live MeshCentral connectivity state for ALL nodes in one single WebSocket round-trip.
+    Returns {"mesh_reachable": bool, "nodes": {hex_node_id: {"connected": bool, "conn": int, "desktop_connected": bool, "name": str}}}.
+    """
+    result: dict[str, Any] = {"mesh_reachable": False, "nodes": {}}
+    if not uri:
+        return result
+    try:
+        async with websockets.connect(
+            uri,
+            max_size=TRMM_WS_MAX_SIZE,
+            open_timeout=open_timeout,
+            close_timeout=2,
+            ping_interval=20,
+        ) as ws:
+            result["mesh_reachable"] = True
+            await ws.send(json.dumps({"action": "nodes", "responseid": "meshctrl"}))
+            nodes_resp = await _ws_recv_action(ws, "nodes", timeout_s=5.0)
+            nodes_map = nodes_resp.get("nodes")
+            if isinstance(nodes_map, dict):
+                out_nodes: dict[str, dict[str, Any]] = {}
+                for _, node_list in nodes_map.items():
+                    if not isinstance(node_list, list):
+                        continue
+                    for node in node_list:
+                        if not isinstance(node, dict):
+                            continue
+                        raw_id = str(node.get("_id") or "")
+                        if not raw_id:
+                            continue
+                        hex_id = raw_id.split("node//", 1)[1] if "node//" in raw_id else raw_id
+                        try:
+                            conn_val = int(node.get("conn") or 0)
+                        except (TypeError, ValueError):
+                            conn_val = 0
+                        _, _, desktop_connected = _extract_desktop_sessions(node)
+                        out_nodes[hex_id] = {
+                            "connected": bool(conn_val & 1),
+                            "conn": conn_val,
+                            "desktop_connected": desktop_connected,
+                            "name": str(node.get("name") or ""),
+                        }
+                result["nodes"] = out_nodes
+    except Exception as exc:
+        logger.debug(f"Bulk Mesh live nodes query failed: {exc}")
+    return result
+
+
+def get_all_mesh_nodes_live_map(uri: str, *, open_timeout: float = 3.0) -> dict[str, Any]:
+    return asyncio.run(a_get_all_mesh_nodes_live_map(uri, open_timeout=open_timeout))
+
+
 async def a_get_mesh_node_live_state(
     uri: str,
     hex_node_id: str,

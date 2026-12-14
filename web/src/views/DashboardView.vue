@@ -486,6 +486,23 @@
                   dense
                   no-caps
                   unelevated
+                  class="trmm-action-btn trmm-action-btn--shield"
+                  @click="showFleetAccessShieldModal = true"
+                >
+                  <q-icon name="verified_user" size="16px" class="q-mr-xs" />
+                  <span>Blindar Sinal</span>
+                  <span v-if="overdueOnlyCount > 0" class="trmm-pill-count q-ml-xs" style="background: rgba(239,68,68,0.85); color: #fff">
+                    {{ overdueOnlyCount }}
+                  </span>
+                  <q-tooltip>
+                    Diagnostica bloqueios de Mesh/NATS, recupera máquinas vermelhas (Overdue) via Rede AD e instala Watchdog HA 5 min em toda a frota
+                  </q-tooltip>
+                </q-btn>
+
+                <q-btn
+                  dense
+                  no-caps
+                  unelevated
                   class="trmm-action-btn trmm-action-btn--ad"
                   @click="showADDirectoryAuditModal = true"
                 >
@@ -985,6 +1002,11 @@
       <ADDirectoryAuditModal @close="showADDirectoryAuditModal = false" />
     </q-dialog>
 
+    <!-- Fleet Access Shield & Signal Recovery Modal (NATS + Mesh HA Watchdog + LAN AD Recovery) -->
+    <q-dialog v-model="showFleetAccessShieldModal">
+      <FleetAccessShieldModal @close="showFleetAccessShieldModal = false" />
+    </q-dialog>
+
     <!-- consolidated inventory, patrimonio & network active/passive modal -->
     <q-dialog
       v-model="showInventoryManagerModal"
@@ -1027,6 +1049,7 @@ import SitesForm from "@/components/clients/SitesForm.vue";
 import DeleteClient from "@/components/clients/DeleteClient.vue";
 import InstallAgent from "@/components/modals/agents/InstallAgent.vue";
 import ADDirectoryAuditModal from "@/components/modals/agents/ADDirectoryAuditModal.vue";
+import FleetAccessShieldModal from "@/components/modals/agents/FleetAccessShieldModal.vue";
 import InventoryManagerModal from "@/components/modals/agents/InventoryManagerModal.vue";
 import FleetReportsModal from "@/components/modals/reports/FleetReportsModal.vue";
 import AlertTemplateAdd from "@/components/modals/alerts/AlertTemplateAdd.vue";
@@ -1052,6 +1075,7 @@ export default {
     SubTableTabs,
     InstallAgent,
     ADDirectoryAuditModal,
+    FleetAccessShieldModal,
     InventoryManagerModal,
     FleetReportsModal,
     IntegrationsContextMenu,
@@ -1071,6 +1095,7 @@ export default {
     return {
       showInstallAgentModal: false,
       showADDirectoryAuditModal: false,
+      showFleetAccessShieldModal: false,
       showInventoryManagerModal: false,
       showFleetReportsModal: false,
       sitePk: null,
@@ -1949,6 +1974,19 @@ body.body--light .trmm-filter-pill:not([class*="trmm-filter-pill--active"]) .trm
 body.body--light .trmm-action-btn--sync {
   color: #0f766e !important;
   border-color: rgba(15, 118, 110, 0.4);
+}
+
+.trmm-action-btn--shield {
+  background: rgba(101, 155, 94, 0.2) !important;
+  border: 1px solid rgba(153, 221, 200, 0.45);
+  color: #99DDC8 !important;
+}
+.trmm-action-btn--shield:hover {
+  background: rgba(101, 155, 94, 0.35) !important;
+}
+body.body--light .trmm-action-btn--shield {
+  color: #1E332F !important;
+  border-color: rgba(30, 51, 47, 0.4);
 }
 
 .trmm-action-btn--ad {

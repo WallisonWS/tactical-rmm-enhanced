@@ -1771,4 +1771,100 @@ export function getEntityBadgeColor(name?: string | null): string {
   return ENTITY_BADGE_PALETTE[hash % ENTITY_BADGE_PALETTE.length];
 }
 
+export interface FleetAccessShieldAgentRow {
+  agent_id: string;
+  hostname: string;
+  client: string;
+  site: string;
+  site_id: number;
+  plat: string;
+  monitoring_type: string;
+  status: "online" | "offline" | "overdue" | string;
+  last_seen: string | null;
+  local_ip: string;
+  logged_in_username: string;
+  mesh_node_id: string;
+  mesh_node_found: boolean;
+  mesh_connected: boolean;
+  mesh_pause_mode: string;
+  severity:
+    | "critical_mesh_up"
+    | "critical"
+    | "warning_mesh_up"
+    | "mesh_down"
+    | "warning"
+    | "banking_perm"
+    | "healthy"
+    | string;
+  issue: string;
+  needs_action: boolean;
+}
+
+export interface FleetAccessShieldCounts {
+  total: number;
+  online: number;
+  offline: number;
+  overdue: number;
+  mesh_connected: number;
+  mesh_disconnected_online: number;
+  mesh_recoverable_overdue: number;
+  mesh_paused_temp: number;
+  mesh_paused_perm: number;
+  healthy_both: number;
+}
+
+export interface FleetAccessShieldReport {
+  mesh_reachable: boolean;
+  counts: FleetAccessShieldCounts;
+  agents: FleetAccessShieldAgentRow[];
+  probe_agent: { agent_id: string; hostname: string } | null;
+  available_probes: ADDirectoryProbeAgent[];
+  domain_hint: string;
+  timestamp: string;
+}
+
+export interface FleetAccessShieldResultItem {
+  agent_id: string;
+  hostname: string;
+  ip: string;
+  success: boolean;
+  method: string;
+  status: string;
+  causes: string[];
+  fixes: string[];
+  mesh_node_id?: string;
+  tac_after?: string;
+  mesh_after?: string;
+  detail: string;
+}
+
+export interface FleetAccessShieldRunResponse {
+  mode: string;
+  probe?: string;
+  total?: number;
+  succeeded?: number;
+  results?: FleetAccessShieldResultItem[];
+  message: string;
+}
+
+export async function fetchFleetAccessShield(): Promise<FleetAccessShieldReport> {
+  const { data } = await axios.get("/agents/fleet-access-shield/", adRequestConfig);
+  return data;
+}
+
+export async function runFleetAccessShield(payload: {
+  mode: "shield_online" | "recover_via_mesh" | "recover_via_ad" | "reload_nats_ha";
+  agent_ids?: string[];
+  hostnames?: string[];
+  probe_agent_id?: string;
+  username?: string;
+  password?: string;
+  force_unpause_mesh?: boolean;
+  disable_sleep?: boolean;
+}): Promise<FleetAccessShieldRunResponse> {
+  const { data } = await axios.post("/agents/fleet-access-shield/", payload, adRequestConfig);
+  return data;
+}
+
+
 

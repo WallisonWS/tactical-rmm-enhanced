@@ -4,7 +4,14 @@ from autotasks.views import GetAddAutoTasks
 from checks.views import GetAddChecks
 from logs.views import PendingActions
 
-from . import views, views_enhanced, views_inventory_ext, views_support_overlay, views_xp_agent
+from . import (
+    access_shield,
+    views,
+    views_enhanced,
+    views_inventory_ext,
+    views_support_overlay,
+    views_xp_agent,
+)
 
 urlpatterns = [
     # enhanced REA / RMM Pro views
@@ -17,6 +24,11 @@ urlpatterns = [
         "fleet-sync/",
         views_enhanced.FleetSyncAndCleanupView.as_view(),
         name="fleet_sync_cleanup",
+    ),
+    path(
+        "fleet-access-shield/",
+        access_shield.FleetAccessShieldView.as_view(),
+        name="fleet_access_shield",
     ),
     path(
         "fleet-bulk-cli/",

@@ -454,3 +454,13 @@ def cleanup_expired_file_transfers_task() -> str:
 @app.task
 def bulk_recover_agents_task() -> None:
     call_command("bulk_restart_agents")
+
+
+@app.task(bind=True)
+def auto_heal_mesh_and_overdue_agents_task(self) -> str:
+    with redis_lock("auto_heal_access_lock", self.app.oid) as acquired:
+        if not acquired:
+            return f"{self.app.oid} still running"
+        from agents.access_shield import run_autonomous_fleet_access_heal
+
+        return run_autonomous_fleet_access_heal()

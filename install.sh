@@ -923,8 +923,9 @@ server {
 
     listen 443 ssl;
     listen [::]:443 ssl;
-    proxy_send_timeout 330s;
-    proxy_read_timeout 330s;
+    proxy_send_timeout 86400s;
+    proxy_read_timeout 86400s;
+    proxy_buffering off;
     server_name ${meshdomain};
     ssl_certificate ${CERT_PUB_KEY};
     ssl_certificate_key ${CERT_PRIV_KEY};

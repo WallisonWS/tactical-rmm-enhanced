@@ -289,6 +289,14 @@
             @click="repairMeshCentral"
           />
           <q-btn
+            v-if="agentPlat === 'windows' && !natsOnline && meshPauseMode !== 'permanent'"
+            style="background: #659B5E; color: #fff; font-weight: 700"
+            icon="healing"
+            label="Recuperar via Rede (AD / SMB)"
+            no-caps
+            @click="showAccessShieldModal = true"
+          />
+          <q-btn
             v-if="agentPlat === 'windows'"
             color="indigo-6"
             icon="desktop_windows"
@@ -583,6 +591,14 @@
         </div>
       </div>
     </div>
+    <!-- Direct LAN AD Recovery & HA Watchdog Modal when NATS is unreachable -->
+    <q-dialog v-model="showAccessShieldModal">
+      <FleetAccessShieldModal
+        :initialAgentId="agentIdParam"
+        @close="showAccessShieldModal = false"
+        @recovered="onAccessShieldRecovered"
+      />
+    </q-dialog>
   </div>
 </template>
 
@@ -610,10 +626,11 @@ import {
 import { syncDarkModeWithSavedPalette } from "@/utils/themePalettes";
 import { notifySuccess, notifyError, notifyWarning } from "@/utils/notify";
 import XPRemoteDesktop from "@/components/agents/XPRemoteDesktop.vue";
+import FleetAccessShieldModal from "@/components/modals/agents/FleetAccessShieldModal.vue";
 
 export default {
   name: "TakeControl",
-  components: { XPRemoteDesktop },
+  components: { XPRemoteDesktop, FleetAccessShieldModal },
   setup() {
     // vue router
     const { params } = useRoute();
@@ -1121,6 +1138,7 @@ export default {
     const diagnosticReason = ref("");
     const loadingConn = ref(true);
     const forceShowIframe = ref(false);
+    const showAccessShieldModal = ref(false);
     const iframeKey = ref(0);
     let autoRepairTried = false;
 
@@ -1410,6 +1428,13 @@ export default {
       await getMeshURLs({ forceWake: true });
     }
 
+    function onAccessShieldRecovered() {
+      showAccessShieldModal.value = false;
+      setTimeout(() => {
+        getMeshURLs();
+      }, 3000);
+    }
+
     return {
       // reactive data
       agentIdParam,
@@ -1430,6 +1455,7 @@ export default {
       diagnosticReason,
       loadingConn,
       forceShowIframe,
+      showAccessShieldModal,
       iframeKey,
       agentPlat,
       agentHostname,
@@ -1457,6 +1483,7 @@ export default {
       pauseMeshPermanent,
       resumeMeshContinuous,
       wakeTemporarilyFromPermanent,
+      onAccessShieldRecovered,
       toggleOverlayChat,
       openOverlayChatWithFocus,
       minimizeOverlayChat,

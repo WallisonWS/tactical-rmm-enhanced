@@ -65,6 +65,10 @@ app.conf.beat_schedule = {
         "task": "agents.tasks.cleanup_expired_file_transfers_task",
         "schedule": crontab(minute="*/10"),
     },
+    "auto-heal-mesh-and-overdue-agents": {
+        "task": "agents.tasks.auto_heal_mesh_and_overdue_agents_task",
+        "schedule": crontab(minute="*/10"),
+    },
     "cache-db-fields-task": {
         "task": "core.tasks.cache_db_fields_task",
         "schedule": crontab(minute="*/3", hour="*"),

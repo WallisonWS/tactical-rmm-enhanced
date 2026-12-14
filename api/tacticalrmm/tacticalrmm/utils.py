@@ -265,12 +265,16 @@ def reload_nats() -> None:
     config = {
         "accounts": accounts,
         "max_payload": 67108864,
+        "ping_interval": "30s",
+        "max_pings_out": 5,
+        "write_deadline": "15s",
         "host": nats_std_host,
         "port": nats_std_port,  # internal only
         "websocket": {
             "host": nats_ws_host,
             "port": nats_ws_port,
             "no_tls": True,  # TLS is handled by nginx, so not needed here
+            "handshake_timeout": "15s",
         },
     }
 

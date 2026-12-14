@@ -2866,11 +2866,38 @@ class FleetADPushInstallView(APIView):
             token=codesign_token if is_valid else "",
         )
 
+        from agents.access_shield import WINDOWS_HA_WATCHDOG_PS1
+
+        ha_wd_b64 = base64.b64encode(WINDOWS_HA_WATCHDOG_PS1.encode("utf-8")).decode("ascii")
+        ha_shield_snippet = f"""
+try {{
+    & sc.exe config tacticalrmm start= auto 2>$null | Out-Null
+    & sc.exe failure tacticalrmm reset= 0 actions= restart/5000/restart/15000/restart/30000 2>$null | Out-Null
+    & sc.exe failureflag tacticalrmm 1 2>$null | Out-Null
+    {'if ($atype -ne "workstation") {' if banking_mode else ''}
+    & sc.exe config 'Mesh Agent' start= auto 2>$null | Out-Null
+    & sc.exe failure 'Mesh Agent' reset= 0 actions= restart/5000/restart/15000/restart/30000 2>$null | Out-Null
+    & sc.exe failureflag 'Mesh Agent' 1 2>$null | Out-Null
+    {'}' if banking_mode else ''}
+    $wdPath = "$Folder\\ha-watchdog.ps1"
+    [System.IO.File]::WriteAllText($wdPath, [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{ha_wd_b64}')), (New-Object System.Text.UTF8Encoding($false)))
+    $wdArg = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$wdPath`""
+    if (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue) {{
+        $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $wdArg
+        $t1 = New-ScheduledTaskTrigger -AtStartup
+        $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+        $pr = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
+        Register-ScheduledTask -TaskName 'TacticalRMM_HA_Watchdog' -Action $act -Trigger @($t1, $t2) -Principal $pr -Settings $st -Force -ErrorAction SilentlyContinue | Out-Null
+    }} else {{
+        & schtasks.exe /Create /TN 'TacticalRMM_HA_Watchdog' /TR "powershell.exe $wdArg" /SC MINUTE /MO 5 /RL HIGHEST /RU SYSTEM /F 2>$null | Out-Null
+    }}
+}} catch {{}}"""
         win_banking_snippet = (
             f"\nif ($atype -eq 'workstation') {{ {WINDOWS_MESH_BANKING_PAUSE_CMD} }}"
             if banking_mode
             else ""
-        )
+        ) + ha_shield_snippet
         gpo_install_args = (
             f"-m gpoinstall -api '{api_url}' -client-id {site.client_id} -site-id {site.pk} "
             f"-agent-type $atype -auth '{token}' -silent -gpo"
@@ -3351,7 +3378,7 @@ class FleetADPublishGPOView(APIView):
         rdp_flag = " --rdp" if int(request.data.get("rdp", 1)) else ""
         ping_flag = " --ping" if int(request.data.get("ping", 1)) else ""
         power_flag = " --power" if int(request.data.get("power", 0)) else ""
-        banking_mode = bool(request.data.get("banking_mode", True))
+        banking_mode = bool(request.data.get("banking_mode", False))
         auto_link_gpo = bool(request.data.get("auto_link_gpo", True))
         run_gpupdate = bool(request.data.get("run_gpupdate", True))
 
@@ -3379,11 +3406,38 @@ class FleetADPublishGPOView(APIView):
             plat=AgentPlat.WINDOWS,
             token=codesign_token if is_valid else "",
         )
+        from agents.access_shield import WINDOWS_HA_WATCHDOG_PS1
+
+        ha_wd_b64 = base64.b64encode(WINDOWS_HA_WATCHDOG_PS1.encode("utf-8")).decode("ascii")
+        ha_shield_snippet = f"""
+try {{
+    & sc.exe config tacticalrmm start= auto 2>$null | Out-Null
+    & sc.exe failure tacticalrmm reset= 0 actions= restart/5000/restart/15000/restart/30000 2>$null | Out-Null
+    & sc.exe failureflag tacticalrmm 1 2>$null | Out-Null
+    {'if ($atype -ne "workstation") {' if banking_mode else ''}
+    & sc.exe config 'Mesh Agent' start= auto 2>$null | Out-Null
+    & sc.exe failure 'Mesh Agent' reset= 0 actions= restart/5000/restart/15000/restart/30000 2>$null | Out-Null
+    & sc.exe failureflag 'Mesh Agent' 1 2>$null | Out-Null
+    {'}' if banking_mode else ''}
+    $wdPath = "$Folder\\ha-watchdog.ps1"
+    [System.IO.File]::WriteAllText($wdPath, [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{ha_wd_b64}')), (New-Object System.Text.UTF8Encoding($false)))
+    $wdArg = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$wdPath`""
+    if (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue) {{
+        $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $wdArg
+        $t1 = New-ScheduledTaskTrigger -AtStartup
+        $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+        $pr = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
+        Register-ScheduledTask -TaskName 'TacticalRMM_HA_Watchdog' -Action $act -Trigger @($t1, $t2) -Principal $pr -Settings $st -Force -ErrorAction SilentlyContinue | Out-Null
+    }} else {{
+        & schtasks.exe /Create /TN 'TacticalRMM_HA_Watchdog' /TR "powershell.exe $wdArg" /SC MINUTE /MO 5 /RL HIGHEST /RU SYSTEM /F 2>$null | Out-Null
+    }}
+}} catch {{}}"""
         win_banking_snippet = (
             f"\nif ($atype -eq 'workstation') {{ {WINDOWS_MESH_BANKING_PAUSE_CMD} }}"
             if banking_mode
             else ""
-        )
+        ) + ha_shield_snippet
         gpo_args = (
             f"-m gpoinstall -api '{api_url}' -client-id {site.client_id} -site-id {site.pk} "
             f"-agent-type $atype -auth '{token}' -silent -gpo"
