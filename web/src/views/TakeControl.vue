@@ -1075,6 +1075,16 @@ export default {
       }
     }
 
+    function handleWindowBlur() {
+      unlockKeyboardIfSupported();
+    }
+
+    function handleWindowFocus() {
+      if (typeof document !== "undefined" && document.fullscreenElement) {
+        lockKeyboardIfSupported();
+      }
+    }
+
     function handleFullscreenChange() {
       const inFs = typeof document !== "undefined" && Boolean(document.fullscreenElement);
       isFullscreenKeyboardLock.value = inFs;
@@ -1406,6 +1416,8 @@ export default {
         window.addEventListener("pagehide", handlePageHide);
         window.addEventListener("beforeunload", handlePageHide);
         window.addEventListener("message", handleChildMessage);
+        window.addEventListener("blur", handleWindowBlur);
+        window.addEventListener("focus", handleWindowFocus);
       }
       if (typeof document !== "undefined") {
         document.addEventListener("fullscreenchange", handleFullscreenChange);
@@ -1418,6 +1430,8 @@ export default {
         window.removeEventListener("pagehide", handlePageHide);
         window.removeEventListener("beforeunload", handlePageHide);
         window.removeEventListener("message", handleChildMessage);
+        window.removeEventListener("blur", handleWindowBlur);
+        window.removeEventListener("focus", handleWindowFocus);
       }
       if (typeof document !== "undefined") {
         document.removeEventListener("fullscreenchange", handleFullscreenChange);

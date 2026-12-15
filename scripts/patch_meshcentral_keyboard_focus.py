@@ -30,8 +30,8 @@ MARKER_END = "<!-- SUPORTE_CRD_INPUT_FOCUS_FIX_END -->"
 PATCH_SNIPPET = f"""{MARKER_START}
 <script>
 (function () {{
-  if (window.__suporteCrdInputFocusFixV2) return;
-  window.__suporteCrdInputFocusFixV2 = true;
+  if (window.__suporteCrdInputFocusFixV3) return;
+  window.__suporteCrdInputFocusFixV3 = true;
 
   function findDeskCanvas() {{
     return (
@@ -310,10 +310,26 @@ PATCH_SNIPPET = f"""{MARKER_START}
       }} else {{
         callMeshGrabKeyInput(false);
       }}
+    }} else {{
+      // Clicking outside the remote screen (toolbar, dialogs, margins) releases remote keyboard capture
+      callMeshGrabKeyInput(false);
     }}
   }}
   document.addEventListener('pointerdown', onCanvasInteract, true);
   document.addEventListener('mousedown', onCanvasInteract, true);
+
+  // Release remote keyboard capture the instant focus leaves the remote screen/tab (e.g., clicking outside onto your own PC, another tab, Chat, or local input)
+  window.addEventListener('blur', function () {{
+    callMeshGrabKeyInput(false);
+  }});
+  document.addEventListener('visibilitychange', function () {{
+    if (document.hidden) callMeshGrabKeyInput(false);
+  }});
+  document.addEventListener('focusin', function () {{
+    if (isTypingInLocalField()) {{
+      callMeshGrabKeyInput(false);
+    }}
+  }}, true);
 
   // Bubble phase: let MeshCentral forward the keystroke first, then prevent local browser shortcuts from running on the technician's own browser
   window.addEventListener('keydown', function (ev) {{
