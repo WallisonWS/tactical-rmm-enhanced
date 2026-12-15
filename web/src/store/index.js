@@ -246,7 +246,7 @@ export default function () {
         }
 
         let localParams = null;
-        if (state.defaultAgentTblTab !== "mixed") {
+        if (state.defaultAgentTblTab && state.defaultAgentTblTab !== "mixed") {
           if (localParams)
             localParams += `&monitoring_type=${state.defaultAgentTblTab}`;
           else localParams = `?monitoring_type=${state.defaultAgentTblTab}`;

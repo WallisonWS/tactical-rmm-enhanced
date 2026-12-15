@@ -215,7 +215,12 @@ class GetAgents(APIView):
         client_site_filter = Q()
 
         monitoring_type = request.query_params.get("monitoring_type", None)
-        if monitoring_type:
+        if monitoring_type and str(monitoring_type).strip().lower() not in (
+            "null",
+            "undefined",
+            "none",
+            "mixed",
+        ):
             if monitoring_type in AgentMonType.values:
                 monitoring_type_filter = Q(monitoring_type=monitoring_type)
             else:
