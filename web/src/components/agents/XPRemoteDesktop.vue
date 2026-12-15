@@ -46,15 +46,15 @@
         :label="`Qualidade: ${qualityLabel}`"
         style="background: #3C504D; color: #FFFFFF; height: 24px"
       >
-        <q-list dense dark style="background: #1E332F; min-width: 190px">
-          <q-item clickable v-close-popup @click="setQuality(45, 1024)">
-            <q-item-section>Rápido (45% • 1024px)</q-item-section>
+        <q-list dense dark style="background: #1E332F; min-width: 210px">
+          <q-item clickable v-close-popup @click="setQuality(42, 1024)">
+            <q-item-section>Turbo / Ultra Fluido (42% • 1024px)</q-item-section>
           </q-item>
-          <q-item clickable v-close-popup @click="setQuality(62, 1280)">
-            <q-item-section>Equilibrado (62% • 1280px)</q-item-section>
+          <q-item clickable v-close-popup @click="setQuality(58, 1280)">
+            <q-item-section>Equilibrado (58% • 1280px)</q-item-section>
           </q-item>
           <q-item clickable v-close-popup @click="setQuality(82, 1600)">
-            <q-item-section>Alta (82% • 1600px)</q-item-section>
+            <q-item-section>Alta Nitidez (82% • 1600px)</q-item-section>
           </q-item>
         </q-list>
       </q-btn-dropdown>
@@ -372,7 +372,7 @@ let inputFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let lastMoveTs = 0;
 
 const qualityLabel = computed(() => {
-  if (quality.value <= 50) return "Rápido";
+  if (quality.value <= 48) return "Turbo";
   if (quality.value >= 75) return "Alta";
   return "Equilibrado";
 });
@@ -405,7 +405,12 @@ function updateViewportSize() {
 
 function queueInput(ev: XPRemoteEvent, immediate = false) {
   if (!connected.value) return;
-  pendingInputs.push(ev);
+  // Coalesce consecutive mouse moves so cursor never lags behind on Windows XP
+  if (ev.type === "move" && pendingInputs.length > 0 && pendingInputs[pendingInputs.length - 1].type === "move") {
+    pendingInputs[pendingInputs.length - 1] = ev;
+  } else {
+    pendingInputs.push(ev);
+  }
   if (immediate) {
     flushInputs();
     return;
@@ -414,7 +419,7 @@ function queueInput(ev: XPRemoteEvent, immediate = false) {
     inputFlushTimer = setTimeout(() => {
       inputFlushTimer = null;
       flushInputs();
-    }, 55);
+    }, 22);
   }
 }
 
@@ -446,7 +451,7 @@ function mouseBtnName(btn: number): "left" | "right" | "middle" {
 function onMouseMove(e: MouseEvent) {
   if (!connected.value) return;
   const now = Date.now();
-  if (now - lastMoveTs < 70) return;
+  if (now - lastMoveTs < 35) return;
   lastMoveTs = now;
   const { x, y } = normalizedCoords(e);
   queueInput({ type: "move", x, y });
@@ -574,8 +579,27 @@ function setQuality(q: number, mw: number) {
 async function drawBlobToCanvas(blob: Blob) {
   const canvas = canvasRef.value;
   if (!canvas) return;
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx) return;
+
+  // Prefer hardware-accelerated off-thread createImageBitmap when available (smoother & faster than Image())
+  if (typeof createImageBitmap === "function") {
+    let bmp: ImageBitmap | null = null;
+    try {
+      bmp = await createImageBitmap(blob);
+      if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+        canvas.width = bmp.width;
+        canvas.height = bmp.height;
+      }
+      ctx.drawImage(bmp, 0, 0);
+      hasFrame.value = true;
+      return;
+    } catch {
+      // fallback to HTMLImageElement below
+    } finally {
+      bmp?.close();
+    }
+  }
 
   const url = URL.createObjectURL(blob);
   try {
@@ -601,10 +625,12 @@ async function drawBlobToCanvas(blob: Blob) {
 async function runFrameLoop() {
   frameLoopActive = true;
   while (frameLoopActive && connected.value) {
+    let gotNewFrame = false;
     try {
       const res = await fetchXPRemoteFrame(props.agentId, frameSeq.value);
       if (!frameLoopActive || !connected.value) break;
       if (res.status === 200 && res.blob) {
+        gotNewFrame = true;
         frameSeq.value = res.seq;
         if (res.width > 0) screenWidth.value = res.width;
         if (res.height > 0) screenHeight.value = res.height;
@@ -613,7 +639,8 @@ async function runFrameLoop() {
     } catch {
       // ignore transient poll errors
     }
-    await new Promise((r) => setTimeout(r, 145));
+    // Adaptive interval: ultra-fast 25ms when actively streaming changes, 65ms when screen is idle
+    await new Promise((r) => setTimeout(r, gotNewFrame ? 25 : 65));
   }
 }
 
@@ -738,6 +765,9 @@ onMounted(() => {
   document.addEventListener("fullscreenchange", updateViewportSize);
   window.addEventListener("pagehide", handleUnload);
   window.addEventListener("beforeunload", handleUnload);
+  if (props.initialOnline) {
+    connect();
+  }
 });
 
 onBeforeUnmount(() => {
