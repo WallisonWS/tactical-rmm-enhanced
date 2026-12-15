@@ -1575,8 +1575,8 @@ class AgentADServerManagerView(APIView):
                     "site_id": agent.site.id,
                     "site_name": agent.site.name,
                     "api_url": api_host,
-                    "go_ad_gpo_args": f'-m gpoinstall -api "{api_host}" -client-id {agent.client.id} -site-id {agent.site.id} -agent-type auto -auth "<TOKEN_INSTALADOR>" -rdp -ping -power -silent -gpo',
-                    "go_standalone_args": f'-m gpoinstall -api "{api_host}" -client-id {agent.client.id} -site-id {agent.site.id} -agent-type auto -auth "<TOKEN_INSTALADOR>" -desc "Unidade Sem AD - {agent.site.name}" -rdp -ping -power -silent',
+                    "go_ad_gpo_args": f'-m install -api "{api_host}" -client-id {agent.client.id} -site-id {agent.site.id} -agent-type workstation -auth "<TOKEN_INSTALADOR>" -rdp -ping -power -silent',
+                    "go_standalone_args": f'-m install -api "{api_host}" -client-id {agent.client.id} -site-id {agent.site.id} -agent-type workstation -auth "<TOKEN_INSTALADOR>" -desc "Unidade Sem AD - {agent.site.name}" -rdp -ping -power -silent',
                 }
             )
 
@@ -2703,8 +2703,8 @@ class FleetADDirectoryAuditView(APIView):
             )
         if missing_enabled_cnt > 0:
             diagnostics.append(
-                "Dica GPO: baixe a versão corrigida do 'Install-TacticalRMM.ps1' nesta janela — ele agora baixa o binário local do seu servidor RMM "
-                "e executa '-m gpoinstall' diretamente sem depender do GitHub ou Inno Setup '/VERYSILENT'."
+                "Piloto Automático AD ativo: computadores ativos do AD faltantes (inclusive em CN=Computers e OUs sem GPO) "
+                "são detectados e instalados automaticamente com '-m install' + Watchdog HA v3 (sem duplicar agentes)."
             )
 
         return Response(
@@ -2899,8 +2899,8 @@ try {{
             else ""
         ) + ha_shield_snippet
         gpo_install_args = (
-            f"-m gpoinstall -api '{api_url}' -client-id {site.client_id} -site-id {site.pk} "
-            f"-agent-type $atype -auth '{token}' -silent -gpo"
+            f"-m install -api '{api_url}' -client-id {site.client_id} -site-id {site.pk} "
+            f"-agent-type $atype -auth '{token}' -silent"
             f"{rdp_flag}{ping_flag}{power_flag}"
         )
 
@@ -2936,33 +2936,49 @@ try {{
     Add-MpPreference -ExclusionPath 'C:\\Program Files\\TacticalAgent','C:\\Program Files\\Mesh Agent','C:\\ProgramData\\TacticalRMM' -ErrorAction SilentlyContinue
     Add-MpPreference -ExclusionProcess 'tacticalrmm.exe','tacticalagent.exe','MeshAgent.exe' -ErrorAction SilentlyContinue
 }} catch {{}}
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
+try {{
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 12288
+}} catch {{
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}}
 $osType = if ((Get-CimInstance Win32_OperatingSystem).ProductType -eq 1) {{ 'workstation' }} else {{ 'server' }}
 $atype = if ('{raw_agent_type}' -eq 'both') {{ $osType }} else {{ '{raw_agent_type}' }}
 $localUrl = if ([Environment]::Is64BitOperatingSystem) {{ '{local_win_amd64}' }} else {{ '{local_win_386}' }}
 $dst = "$env:TEMP\\tacticalagent-push-setup.exe"
-$downloadedLocal = $false
+$downloaded = $false
 try {{
     Invoke-WebRequest -Uri $localUrl -OutFile $dst -UseBasicParsing -TimeoutSec 45
-    if ((Test-Path $dst) -and ((Get-Item $dst).Length -gt 1048576)) {{ $downloadedLocal = $true }}
+    if ((Test-Path $dst) -and ((Get-Item $dst).Length -gt 1048576)) {{ $downloaded = $true }}
 }} catch {{
     Write-PushLog "Falha ao baixar URL local ($localUrl): $($_.Exception.Message)"
-    $downloadedLocal = $false
+    $downloaded = $false
 }}
 
-if (-not $downloadedLocal) {{
+if (-not $downloaded) {{
     Invoke-WebRequest -Uri '{win_url}' -OutFile $dst -UseBasicParsing -TimeoutSec 60
-    Start-Process -FilePath $dst -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
-    Start-Sleep -Seconds 5
 }}
 
 $exe = 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe'
 if (-not (Test-Path $exe)) {{ $exe = 'C:\\Program Files\\TacticalAgent\\tacticalagent.exe' }}
-if ((-not $downloadedLocal) -and (Test-Path $exe)) {{
+if ((-not (Test-Path $exe)) -or $Force) {{
+    Write-PushLog "Extraindo instalador TacticalAgent silenciosamente..."
+    Start-Process -FilePath $dst -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -NoNewWindow -ErrorAction SilentlyContinue
+    for ($w = 0; $w -lt 15; $w++) {{
+        if (Test-Path 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe') {{ $exe = 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe'; break }}
+        if (Test-Path 'C:\\Program Files\\TacticalAgent\\tacticalagent.exe') {{ $exe = 'C:\\Program Files\\TacticalAgent\\tacticalagent.exe'; break }}
+        Start-Sleep -Seconds 1
+    }}
+}}
+
+if (Test-Path $exe) {{
     & $exe {gpo_install_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-PushLog $_.Trim() }} }}
 }} else {{
     & $dst {gpo_install_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-PushLog $_.Trim() }} }}
 }}{win_banking_snippet}
+$svcAfter = Get-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue
+if ($svcAfter -and $svcAfter.Status -ne 'Running') {{
+    Start-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue
+}}
 Remove-Item -Path $dst -Force -ErrorAction SilentlyContinue
 
 $FinalReg = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -ErrorAction SilentlyContinue
@@ -2985,6 +3001,13 @@ if ($FinalReg -and $FinalReg.AgentID) {{
 
         username = str(request.data.get("username") or "").strip()
         password = str(request.data.get("password") or "")
+        if not username or not password:
+            from agents.access_shield import load_ad_autopilot_config
+
+            saved_ap = load_ad_autopilot_config()
+            if saved_ap.get("enabled") and saved_ap.get("username") and saved_ap.get("password"):
+                username = str(saved_ap["username"])
+                password = str(saved_ap["password"])
         # JSON-encode payload passed via B64 so credentials never touch shell string parsing
         runner_config = json.dumps(
             {
@@ -3439,8 +3462,8 @@ try {{
             else ""
         ) + ha_shield_snippet
         gpo_args = (
-            f"-m gpoinstall -api '{api_url}' -client-id {site.client_id} -site-id {site.pk} "
-            f"-agent-type $atype -auth '{token}' -silent -gpo"
+            f"-m install -api '{api_url}' -client-id {site.client_id} -site-id {site.pk} "
+            f"-agent-type $atype -auth '{token}' -silent"
             f"{rdp_flag}{ping_flag}{power_flag}"
         )
 
@@ -3468,7 +3491,11 @@ if ($TacticalSvc -and (Test-Path $InstalledExe) -and $RegProp -and $RegProp.Agen
     exit 0
 }}
 
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
+try {{
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 12288
+}} catch {{
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}}
 Write-GpoLog "Iniciando instalacao GPO em $env:COMPUTERNAME..."
 $Domain = ([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().DomainName)
 $ArchBin = if ([Environment]::Is64BitOperatingSystem) {{ "tacticalagent-v{version}-windows-amd64.exe" }} else {{ "tacticalagent-v{version}-windows-386.exe" }}
@@ -3487,26 +3514,43 @@ $atype = if ('{raw_agent_type}' -eq 'both') {{ $osType }} else {{ '{raw_agent_ty
 if ($NetInstaller) {{
     Write-GpoLog "Copiando binário da rede: $NetInstaller"
     Copy-Item -Path $NetInstaller -Destination $LocalInstaller -Force -ErrorAction SilentlyContinue
-    & $LocalInstaller {gpo_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-GpoLog $_.Trim() }} }}
+    $exe = "C:\\Program Files\\TacticalAgent\\tacticalrmm.exe"
+    if (-not (Test-Path $exe)) {{
+        Start-Process -FilePath $LocalInstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -NoNewWindow -ErrorAction SilentlyContinue
+        for ($w = 0; $w -lt 15; $w++) {{
+            if (Test-Path $exe) {{ break }}
+            Start-Sleep -Seconds 1
+        }}
+    }}
+    if (Test-Path $exe) {{
+        & $exe {gpo_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-GpoLog $_.Trim() }} }}
+    }} else {{
+        & $LocalInstaller {gpo_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-GpoLog $_.Trim() }} }}
+    }}
     Remove-Item $LocalInstaller -Force -ErrorAction SilentlyContinue{win_banking_snippet}
 }} else {{
     $localUrl = if ([Environment]::Is64BitOperatingSystem) {{ '{local_win_amd64}' }} else {{ '{local_win_386}' }}
     $dst = "$env:TEMP\\tacticalagent-setup.exe"
-    $downloadedLocal = $false
+    $downloaded = $false
     try {{
         Invoke-WebRequest -Uri $localUrl -OutFile $dst -UseBasicParsing -TimeoutSec 45
-        if ((Test-Path $dst) -and ((Get-Item $dst).Length -gt 1048576)) {{ $downloadedLocal = $true }}
-    }} catch {{ $downloadedLocal = $false }}
-    if (-not $downloadedLocal) {{
-        Invoke-WebRequest -Uri '{win_url}' -OutFile $dst -UseBasicParsing
-        Start-Process -FilePath $dst -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
-        Start-Sleep -Seconds 5
+        if ((Test-Path $dst) -and ((Get-Item $dst).Length -gt 1048576)) {{ $downloaded = $true }}
+    }} catch {{ $downloaded = $false }}
+    if (-not $downloaded) {{
+        Invoke-WebRequest -Uri '{win_url}' -OutFile $dst -UseBasicParsing -TimeoutSec 60
     }}
     $exe = "C:\\Program Files\\TacticalAgent\\tacticalrmm.exe"
-    if ((-not $downloadedLocal) -and (Test-Path $exe)) {{
-        & $exe {gpo_args}
+    if (-not (Test-Path $exe)) {{
+        Start-Process -FilePath $dst -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -NoNewWindow -ErrorAction SilentlyContinue
+        for ($w = 0; $w -lt 15; $w++) {{
+            if (Test-Path $exe) {{ break }}
+            Start-Sleep -Seconds 1
+        }}
+    }}
+    if (Test-Path $exe) {{
+        & $exe {gpo_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-GpoLog $_.Trim() }} }}
     }} else {{
-        & $dst {gpo_args}
+        & $dst {gpo_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-GpoLog $_.Trim() }} }}
     }}{win_banking_snippet}
 }}
 """

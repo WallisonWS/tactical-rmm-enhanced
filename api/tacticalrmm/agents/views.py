@@ -1309,22 +1309,23 @@ def install_agent(request):
         local_win_amd64 = f"{base_web}/agents/tacticalagent-v{version}-windows-amd64.exe"
         local_win_386 = f"{base_web}/agents/tacticalagent-v{version}-windows-386.exe"
         gpo_install_args = (
-            f"-m gpoinstall -api '{api_url}' -client-id {client_id} -site-id {site_id} "
-            f"-agent-type $atype -auth '{token}' -silent -gpo"
+            f"-m install -api '{api_url}' -client-id {client_id} -site-id {site_id} "
+            f"-agent-type $atype -auth '{token}' -silent"
             f"{rdp_flag}{ping_flag}{power_flag}{insec_flag}"
         )
 
         win_ps_oneliner = (
-            f"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13; "
+            f"try {{ [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 12288 }} catch {{ [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }}; "
             f"$osType = if ((Get-CimInstance Win32_OperatingSystem).ProductType -eq 1) {{ 'workstation' }} else {{ 'server' }}; "
             f"$atype = if ('{raw_agent_type}' -eq 'both') {{ $osType }} else {{ '{effective_agent_type}' }}; "
             f"$localUrl = if ([Environment]::Is64BitOperatingSystem) {{ '{local_win_amd64}' }} else {{ '{local_win_386}' }}; "
             f"$dst = \"$env:TEMP\\tacticalagent-setup.exe\"; "
-            f"$downloadedLocal = $false; "
-            f"try {{ Invoke-WebRequest -Uri $localUrl -OutFile $dst -UseBasicParsing -TimeoutSec 45; if ((Test-Path $dst) -and ((Get-Item $dst).Length -gt 1048576)) {{ $downloadedLocal = $true }} }} catch {{ $downloadedLocal = $false }}; "
-            f"if (-not $downloadedLocal) {{ Invoke-WebRequest -Uri '{win_url}' -OutFile $dst -UseBasicParsing; Start-Process -FilePath $dst -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait; Start-Sleep -Seconds 5 }}; "
+            f"$downloaded = $false; "
+            f"try {{ Invoke-WebRequest -Uri $localUrl -OutFile $dst -UseBasicParsing -TimeoutSec 45; if ((Test-Path $dst) -and ((Get-Item $dst).Length -gt 1048576)) {{ $downloaded = $true }} }} catch {{ $downloaded = $false }}; "
+            f"if (-not $downloaded) {{ Invoke-WebRequest -Uri '{win_url}' -OutFile $dst -UseBasicParsing -TimeoutSec 60 }}; "
             f"$exe = 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe'; if (-not (Test-Path $exe)) {{ $exe = 'C:\\Program Files\\TacticalAgent\\tacticalagent.exe' }}; "
-            f"if ((-not $downloadedLocal) -and (Test-Path $exe)) {{ & $exe {gpo_install_args} }} else {{ & $dst {gpo_install_args} }}"
+            f"if (-not (Test-Path $exe)) {{ Start-Process -FilePath $dst -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -NoNewWindow -ErrorAction SilentlyContinue; for ($w=0; $w -lt 15; $w++) {{ if (Test-Path 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe') {{ $exe = 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe'; break }}; Start-Sleep -Seconds 1 }} }}; "
+            f"if (Test-Path $exe) {{ & $exe {gpo_install_args} }} else {{ & $dst {gpo_install_args} }}"
             f"{win_banking_suffix}"
         )
 
@@ -1399,14 +1400,18 @@ if ($NetInstaller) {{
     Copy-Item -Path $NetInstaller -Destination $LocalInstaller -Force -ErrorAction SilentlyContinue
     $osType = if ((Get-CimInstance Win32_OperatingSystem).ProductType -eq 1) {{ 'workstation' }} else {{ 'server' }}
     $atype = if ('{raw_agent_type}' -eq 'both') {{ $osType }} else {{ '{effective_agent_type}' }}
-    & $LocalInstaller {gpo_install_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-GpoLog $_.Trim() }} }}
-    $PostReg = Get-ItemProperty -Path "HKLM:\\SOFTWARE\\TacticalRMM" -ErrorAction SilentlyContinue
-    if (-not ($PostReg -and $PostReg.AgentID)) {{
+    $exe = 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe'
+    if (-not (Test-Path $exe)) {{
         Start-Process -FilePath $LocalInstaller -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -NoNewWindow -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 4
-        if (Test-Path "C:\\Program Files\\TacticalAgent\\tacticalrmm.exe") {{
-            & "C:\\Program Files\\TacticalAgent\\tacticalrmm.exe" {gpo_install_args}
+        for ($w = 0; $w -lt 15; $w++) {{
+            if (Test-Path $exe) {{ break }}
+            Start-Sleep -Seconds 1
         }}
+    }}
+    if (Test-Path $exe) {{
+        & $exe {gpo_install_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-GpoLog $_.Trim() }} }}
+    }} else {{
+        & $LocalInstaller {gpo_install_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-GpoLog $_.Trim() }} }}
     }}
     Remove-Item $LocalInstaller -Force -ErrorAction SilentlyContinue{ad_gpo_banking_snippet}
 }} else {{

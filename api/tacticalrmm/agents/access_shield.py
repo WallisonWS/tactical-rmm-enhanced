@@ -2647,12 +2647,528 @@ def run_autonomous_fleet_access_heal() -> str:
                         stale.delete()
                         deduped += 1
 
+    # Stage 7: 100% Autonomous AD Auto-Enrollment (discovers active enabled AD computers missing from
+    # Tactical RMM — including CN=Computers & 'Sem GPO' OUs — and installs the agent automatically with
+    # Watchdog HA v3, ZERO duplicates, and ZERO deletions!)
+    ad_enrolled = 0
+    ad_missing_active = 0
+    if (
+        ap_cfg.get("enabled")
+        and ap_cfg.get("username")
+        and ap_cfg.get("password")
+        and not cache.get("ha_heal:ad_enroll_tick")
+    ):
+        probe_enroll = _pick_system_domain_probe(str(ap_cfg.get("probe_agent_id") or ""))
+        if probe_enroll:
+            cache.set("ha_heal:ad_enroll_tick", 1, timeout=240)
+            with suppress(Exception):
+                ad_enrolled, ad_missing_active = _run_autonomous_ad_auto_enroll(
+                    probe_enroll,
+                    username=str(ap_cfg["username"]),
+                    password=str(ap_cfg["password"]),
+                    existing_agents=agents,
+                    max_per_batch=15,
+                )
+
     summary = (
         f"nats_woken={woken_nats} shielded_online={shielded_online} "
-        f"resurrected_mesh={resurrected_mesh} recovered_ad={recovered_ad} deduped={deduped}"
+        f"resurrected_mesh={resurrected_mesh} recovered_ad={recovered_ad} "
+        f"ad_enrolled={ad_enrolled}/{ad_missing_active} deduped={deduped}"
     )
     reg_after = _read_shield_registry()
     reg_after["last_run"] = djangotime.now().isoformat()
     reg_after["last_summary"] = summary
     _write_shield_registry(reg_after)
     return summary
+
+
+def _run_autonomous_ad_auto_enroll(
+    probe: Agent,
+    *,
+    username: str,
+    password: str,
+    existing_agents: list[Agent],
+    max_per_batch: int = 12,
+    active_days: int = 90,
+) -> tuple[int, int]:
+    """
+    Queries Active Directory via `probe` (Domain Controller / domain probe), finds all enabled AD computers
+    active within `active_days` that are NOT yet registered in Tactical RMM (zero duplicates, zero deletions),
+    and pushes the fixed Tactical RMM Windows installer (`-m install` + Inno Setup silent extraction +
+    Watchdog HA v3 + local registry backup) via WinRM -> SMB ADMIN$+SchTasks -> WMI-DCOM.
+    Returns `(dispatched_ok_count, total_missing_active_count)`.
+    """
+    from datetime import datetime as dt_cls
+
+    from knox.models import AuthToken
+
+    from accounts.models import User
+    from agents.utils import get_agent_url
+    from agents.views_enhanced import (
+        _build_ad_audit_ps_script,
+        _flatten_wmi_section,
+        _run_probe_powershell,
+    )
+    from core.utils import token_is_valid
+    from tacticalrmm.constants import GoArch
+
+    # 1. Query AD computers via LDAP on the online domain probe
+    ok_ad, raw_ad = _run_probe_powershell(
+        probe,
+        _build_ad_audit_ps_script(),
+        timeout=60,
+    )
+    if not ok_ad or not raw_ad:
+        return 0, 0
+
+    raw_str = str(raw_ad).strip()
+    s_idx = raw_str.find("{")
+    e_idx = raw_str.rfind("}")
+    if s_idx == -1 or e_idx <= s_idx:
+        return 0, 0
+    try:
+        ad_data = json.loads(raw_str[s_idx : e_idx + 1])
+    except Exception:
+        return 0, 0
+    if not ad_data.get("ok"):
+        return 0, 0
+
+    ad_comps = ad_data.get("computers") or []
+    if isinstance(ad_comps, dict):
+        ad_comps = [ad_comps]
+
+    # 2. Build exhaustive lookup of ALL existing Tactical RMM agents (zero duplicates!)
+    existing_keys: set[str] = set()
+    for ag in existing_agents:
+        if ag.hostname:
+            h_up = ag.hostname.strip().upper()
+            existing_keys.add(h_up)
+            existing_keys.add(h_up.split(".")[0])
+        comp_sys = _flatten_wmi_section((ag.wmi_detail or {}).get("comp_sys"))
+        for field in ("Name", "DNSHostName", "Caption"):
+            val = str(comp_sys.get(field) or "").strip().upper()
+            if val:
+                existing_keys.add(val)
+                existing_keys.add(val.split(".")[0])
+
+    # 3. Filter active enabled AD computers missing from Tactical RMM (newest logon first!)
+    now_utc = djangotime.now()
+    host_re = re.compile(r"^[A-Za-z0-9._-]+$")
+    candidates: list[tuple[int, str, str]] = []  # (days_since_logon, target_host, short_upper)
+    seen_short: set[str] = set()
+    for item in ad_comps:
+        if not isinstance(item, dict) or not bool(item.get("enabled", True)):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        dns_host = str(item.get("dns_hostname") or "").strip()
+        short_up = name.split(".")[0].upper()
+        if (
+            name.upper() in existing_keys
+            or short_up in existing_keys
+            or (dns_host and (dns_host.upper() in existing_keys or dns_host.split(".")[0].upper() in existing_keys))
+        ):
+            continue
+
+        last_logon = str(item.get("last_logon") or "").strip()
+        days_since = None
+        if last_logon:
+            with suppress(Exception):
+                parsed_dt = dt_cls.fromisoformat(last_logon.replace("Z", "+00:00"))
+                days_since = max(0, int((now_utc - parsed_dt).days))
+        if days_since is None or days_since > active_days:
+            continue
+
+        target_host = dns_host if (dns_host and host_re.match(dns_host)) else name
+        if not host_re.match(target_host) or target_host.startswith("-"):
+            continue
+        if short_up in seen_short:
+            continue
+        seen_short.add(short_up)
+        candidates.append((days_since, target_host, short_up))
+
+    total_missing_active = len(candidates)
+    if not candidates:
+        return 0, 0
+
+    candidates.sort(key=lambda x: (x[0], x[2]))
+    batch_hosts: list[str] = []
+    for _days, host_str, short_up in candidates:
+        cd_key = f"ha_heal:ad_enroll_host:{short_up}"
+        if cache.get(cd_key):
+            continue
+        cache.set(cd_key, 1, timeout=1800)  # 30-min retry cooldown per offline/unreachable host
+        batch_hosts.append(host_str)
+        if len(batch_hosts) >= max_per_batch:
+            break
+
+    if not batch_hosts:
+        return 0, total_missing_active
+
+    # 4. Prepare self-contained installer targeting the domain probe's Site (e.g. CRD / CRD)
+    base_url, _api_host = _resolve_agent_api_urls()
+    if not base_url:
+        return 0, total_missing_active
+    installer_user = User.objects.filter(is_installer_user=True).first()
+    if not installer_user:
+        return 0, total_missing_active
+
+    _, auth_token = AuthToken.objects.create(
+        user=installer_user, expiry=timedelta(hours=2)
+    )
+    site = probe.site
+    version = settings.LATEST_AGENT_VER
+    cors_origins = getattr(settings, "CORS_ORIGIN_WHITELIST", [])
+    base_web = cors_origins[0].rstrip("/") if cors_origins else base_url
+    local_win_amd64 = f"{base_web}/agents/tacticalagent-v{version}-windows-amd64.exe"
+    local_win_386 = f"{base_web}/agents/tacticalagent-v{version}-windows-386.exe"
+    codesign_token, is_valid = token_is_valid()
+    win_url = get_agent_url(
+        goarch=GoArch.AMD64,
+        plat=AgentPlat.WINDOWS,
+        token=codesign_token if is_valid else "",
+    )
+
+    ha_wd_b64 = base64.b64encode(WINDOWS_HA_WATCHDOG_PS1.encode("utf-8")).decode("ascii")
+    install_args = (
+        f"-m install -api '{base_url}' -client-id {site.client_id} -site-id {site.pk} "
+        f"-agent-type $atype -auth '{auth_token}' -silent -rdp -ping"
+    )
+
+    target_install_ps = f"""$ErrorActionPreference = 'Continue'
+$Folder = 'C:\\ProgramData\\TacticalRMM'
+$LogFile = "$Folder\\ad-auto-enroll.log"
+if (-not (Test-Path $Folder)) {{ New-Item -Path $Folder -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null }}
+function Write-EnrollLog([string]$m) {{
+    try {{
+        $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+        Add-Content -Path $LogFile -Value "[$ts] $m" -Encoding UTF8 -ErrorAction SilentlyContinue
+    }} catch {{}}
+}}
+
+$TacticalSvc = Get-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue
+if (-not $TacticalSvc) {{ $TacticalSvc = Get-Service -Name 'tacticalagent' -ErrorAction SilentlyContinue }}
+$InstalledExe = 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe'
+if (-not (Test-Path $InstalledExe)) {{ $InstalledExe = 'C:\\Program Files\\TacticalAgent\\tacticalagent.exe' }}
+$RegProp = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -ErrorAction SilentlyContinue
+
+if ($TacticalSvc -and (Test-Path $InstalledExe) -and $RegProp -and $RegProp.AgentID) {{
+    if ($TacticalSvc.Status -ne 'Running') {{
+        Start-Service -Name $TacticalSvc.Name -ErrorAction SilentlyContinue
+    }}
+    Write-Output "ALREADY_REGISTERED AgentID=$($RegProp.AgentID)"
+    exit 0
+}}
+
+Write-EnrollLog "Auto-Enroll AD iniciado em $env:COMPUTERNAME..."
+try {{
+    Add-MpPreference -ExclusionPath 'C:\\Program Files\\TacticalAgent','C:\\Program Files\\Mesh Agent','C:\\ProgramData\\TacticalRMM' -ErrorAction SilentlyContinue
+    Add-MpPreference -ExclusionProcess 'tacticalrmm.exe','tacticalagent.exe','MeshAgent.exe' -ErrorAction SilentlyContinue
+}} catch {{}}
+try {{
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 12288
+}} catch {{
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}}
+
+$osType = if ((Get-CimInstance Win32_OperatingSystem).ProductType -eq 1) {{ 'workstation' }} else {{ 'server' }}
+$atype = $osType
+$localUrl = if ([Environment]::Is64BitOperatingSystem) {{ '{local_win_amd64}' }} else {{ '{local_win_386}' }}
+$dst = "$env:TEMP\\tacticalagent-auto-enroll.exe"
+$downloaded = $false
+try {{
+    Invoke-WebRequest -Uri $localUrl -OutFile $dst -UseBasicParsing -TimeoutSec 45
+    if ((Test-Path $dst) -and ((Get-Item $dst).Length -gt 1048576)) {{ $downloaded = $true }}
+}} catch {{
+    Write-EnrollLog "Download local falhou ($localUrl): $($_.Exception.Message)"
+    $downloaded = $false
+}}
+if (-not $downloaded) {{
+    try {{
+        Invoke-WebRequest -Uri '{win_url}' -OutFile $dst -UseBasicParsing -TimeoutSec 60
+        if ((Test-Path $dst) -and ((Get-Item $dst).Length -gt 1048576)) {{ $downloaded = $true }}
+    }} catch {{
+        Write-EnrollLog "Download fallback falhou: $($_.Exception.Message)"
+    }}
+}}
+
+$exe = 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe'
+if (-not (Test-Path $exe)) {{ $exe = 'C:\\Program Files\\TacticalAgent\\tacticalagent.exe' }}
+if ((-not (Test-Path $exe)) -and $downloaded) {{
+    Write-EnrollLog "Extraindo instalador TacticalAgent silenciosamente..."
+    Start-Process -FilePath $dst -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -NoNewWindow -ErrorAction SilentlyContinue
+    for ($w = 0; $w -lt 15; $w++) {{
+        if (Test-Path 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe') {{ $exe = 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe'; break }}
+        if (Test-Path 'C:\\Program Files\\TacticalAgent\\tacticalagent.exe') {{ $exe = 'C:\\Program Files\\TacticalAgent\\tacticalagent.exe'; break }}
+        Start-Sleep -Seconds 1
+    }}
+}}
+
+if (Test-Path $exe) {{
+    & $exe {install_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-EnrollLog $_.Trim() }} }}
+}} elseif ($downloaded) {{
+    & $dst {install_args} 2>&1 | Out-String | ForEach-Object {{ if ($_.Trim()) {{ Write-EnrollLog $_.Trim() }} }}
+}}
+
+# Harden services + firewall + Watchdog HA v3 + local ACL-protected registry backup
+try {{
+    & sc.exe config tacticalrmm start= auto 2>$null | Out-Null
+    & sc.exe failure tacticalrmm reset= 0 actions= restart/5000/restart/15000/restart/30000 2>$null | Out-Null
+    & sc.exe failureflag tacticalrmm 1 2>$null | Out-Null
+    & sc.exe config 'Mesh Agent' start= auto 2>$null | Out-Null
+    & sc.exe failure 'Mesh Agent' reset= 0 actions= restart/5000/restart/15000/restart/30000 2>$null | Out-Null
+    & sc.exe failureflag 'Mesh Agent' 1 2>$null | Out-Null
+    $svcAfter = Get-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue
+    if ($svcAfter -and $svcAfter.Status -ne 'Running') {{ Start-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue }}
+    $wdPath = "$Folder\\ha-watchdog.ps1"
+    [System.IO.File]::WriteAllText($wdPath, [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{ha_wd_b64}')), (New-Object System.Text.UTF8Encoding($false)))
+    $wdArg = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$wdPath`""
+    if (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue) {{
+        $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $wdArg
+        $t1 = New-ScheduledTaskTrigger -AtStartup
+        $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+        $pr = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
+        Register-ScheduledTask -TaskName 'TacticalRMM_HA_Watchdog' -Action $act -Trigger @($t1, $t2) -Principal $pr -Settings $st -Force -ErrorAction SilentlyContinue | Out-Null
+    }} else {{
+        & schtasks.exe /Create /TN 'TacticalRMM_HA_Watchdog' /TR "powershell.exe $wdArg" /SC MINUTE /MO 5 /RL HIGHEST /RU SYSTEM /F 2>$null | Out-Null
+    }}
+}} catch {{}}
+Remove-Item -Path $dst -Force -ErrorAction SilentlyContinue
+
+$FinalReg = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -ErrorAction SilentlyContinue
+if ($FinalReg -and $FinalReg.AgentID) {{
+    Write-EnrollLog "Auto-Enroll AD OK AgentID=$($FinalReg.AgentID)"
+    Write-Output "OK AgentID=$($FinalReg.AgentID)"
+    exit 0
+}}
+Write-EnrollLog "Auto-Enroll finalizado sem AgentID."
+Write-Output "WARN No AgentID"
+exit 2
+"""
+
+    remote_b64 = base64.b64encode(target_install_ps.encode("utf-8")).decode("ascii")
+    runner_cfg = json.dumps(
+        {
+            "hosts": batch_hosts,
+            "remote_b64": remote_b64,
+            "user": username.strip(),
+            "pass": password,
+        },
+        ensure_ascii=False,
+    )
+    cfg_b64 = base64.b64encode(runner_cfg.encode("utf-8")).decode("ascii")
+
+    probe_runner_ps = rf"""[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Continue'
+$cfgJson = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{cfg_b64}'))
+$cfg = $cfgJson | ConvertFrom-Json
+$hosts = @($cfg.hosts)
+$remoteB64 = [string]$cfg.remote_b64
+$rawUser = ([string]$cfg.user).Trim()
+$rawPass = [string]$cfg.pass
+
+$adDomain = ''
+try {{
+    $csInfo = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+    if ($csInfo -and $csInfo.PartOfDomain -and $csInfo.Domain) {{
+        $adDomain = ([string]$csInfo.Domain).Split('.')[0].ToUpper()
+    }}
+}} catch {{}}
+if (-not $adDomain) {{ $adDomain = $env:USERDOMAIN }}
+if ($rawUser -and ($rawUser -notmatch '[\\@]') -and $adDomain) {{
+    $rawUser = "$adDomain\$rawUser"
+}}
+
+$cred = $null
+if ($rawUser -and $rawPass) {{
+    $sec = ConvertTo-SecureString -String $rawPass -AsPlainText -Force
+    $cred = New-Object System.Management.Automation.PSCredential($rawUser, $sec)
+}}
+
+$workerScript = {{
+    param([string]$h, [string]$b64, $cred, [string]$rawUser, [string]$rawPass)
+    $ErrorActionPreference = 'Continue'
+
+    function Test-TcpPort([string]$targetHost, [int]$port, [int]$ms) {{
+        $c = New-Object System.Net.Sockets.TcpClient
+        try {{
+            $ar = $c.BeginConnect($targetHost, $port, $null, $null)
+            if ($ar.AsyncWaitHandle.WaitOne($ms, $false)) {{
+                $c.EndConnect($ar)
+                return $true
+            }}
+            return $false
+        }} catch {{
+            return $false
+        }} finally {{
+            try {{ $c.Close() }} catch {{}}
+        }}
+    }}
+
+    $targetHost = $h
+    $resolvedIp = ''
+    $dnsCands = @($h)
+    if ($h -match '\.') {{ $dnsCands += $h.Split('.')[0] }}
+    foreach ($cand in $dnsCands) {{
+        try {{
+            $addrs = [System.Net.Dns]::GetHostAddresses($cand) | Where-Object {{ $_.AddressFamily -eq 'InterNetwork' }}
+            if ($addrs) {{
+                $resolvedIp = $addrs[0].IPAddressToString
+                $targetHost = $cand
+                break
+            }}
+        }} catch {{}}
+    }}
+    if (-not $resolvedIp) {{
+        return [pscustomobject]@{{ hostname = $h; success = $false; method = 'DNS' }}
+    }}
+
+    $winrmOpen = Test-TcpPort $targetHost 5985 750
+    $smbOpen = Test-TcpPort $targetHost 445 750
+    $wmiOpen = Test-TcpPort $targetHost 135 750
+    if ((-not $winrmOpen) -and (-not $smbOpen) -and (-not $wmiOpen)) {{
+        return [pscustomobject]@{{ hostname = $h; success = $false; method = 'TCP' }}
+    }}
+
+    if ($winrmOpen) {{
+        try {{
+            $icParams = @{{
+                ComputerName = $targetHost
+                ErrorAction = 'Stop'
+                ArgumentList = @($b64)
+                ScriptBlock = {{
+                    param($innerB64)
+                    $code = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($innerB64))
+                    & ([scriptblock]::Create($code))
+                }}
+            }}
+            if ($null -ne $cred) {{ $icParams['Credential'] = $cred }}
+            $outText = ((Invoke-Command @icParams | Out-String) -replace '\s+', ' ').Trim()
+            if ($outText -match 'OK AgentID=|ALREADY_REGISTERED') {{
+                return [pscustomobject]@{{ hostname = $h; success = $true; method = 'WinRM' }}
+            }}
+        }} catch {{}}
+    }}
+
+    $fileCopied = $false
+    if ($smbOpen) {{
+        $uncAdmin = "\\$targetHost\ADMIN$"
+        $uncIpc = "\\$targetHost\IPC$"
+        $usedNetUse = $false
+        try {{
+            & net.exe use $uncAdmin /delete /y 2>$null | Out-Null
+            & net.exe use $uncIpc /delete /y 2>$null | Out-Null
+            if ($rawUser -and $rawPass) {{
+                & net.exe use $uncAdmin $rawPass "/user:$rawUser" /persistent:no 2>&1 | Out-Null
+                if ($LASTEXITCODE -ne 0) {{ throw 'net_use_failed' }}
+                $usedNetUse = $true
+            }}
+            $tempDir = "$uncAdmin\Temp"
+            if (-not (Test-Path -LiteralPath $tempDir)) {{ New-Item -Path $tempDir -ItemType Directory -Force -ErrorAction Stop | Out-Null }}
+            $remotePs = "$tempDir\trmm-auto-enroll.ps1"
+            $scriptBody = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+            [System.IO.File]::WriteAllText($remotePs, $scriptBody, (New-Object System.Text.UTF8Encoding($false)))
+            $fileCopied = $true
+            if ($usedNetUse) {{
+                & net.exe use $uncAdmin /delete /y 2>$null | Out-Null
+                $usedNetUse = $false
+            }}
+            $tn = 'TacticalRMM_ADAutoEnroll'
+            $tr = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Windows\Temp\trmm-auto-enroll.ps1'
+            $stCreate = @('/Create', '/S', $targetHost)
+            $stRun = @('/Run', '/S', $targetHost)
+            $stDel = @('/Delete', '/S', $targetHost)
+            if ($rawUser -and $rawPass) {{
+                $stCreate += @('/U', $rawUser, '/P', $rawPass)
+                $stRun += @('/U', $rawUser, '/P', $rawPass)
+                $stDel += @('/U', $rawUser, '/P', $rawPass)
+            }}
+            $stCreate += @('/TN', $tn, '/TR', $tr, '/SC', 'ONCE', '/ST', '00:00', '/RL', 'HIGHEST', '/RU', 'SYSTEM', '/F')
+            $stRun += @('/TN', $tn)
+            $stDel += @('/TN', $tn, '/F')
+            & schtasks.exe @stCreate 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) {{
+                & schtasks.exe @stRun 2>&1 | Out-Null
+                Start-Sleep -Seconds 3
+                & schtasks.exe @stDel 2>$null | Out-Null
+                return [pscustomobject]@{{ hostname = $h; success = $true; method = 'SMB+SchTasks' }}
+            }}
+        }} catch {{}} finally {{
+            if ($usedNetUse) {{ & net.exe use $uncAdmin /delete /y 2>$null | Out-Null }}
+        }}
+    }}
+
+    if ($wmiOpen -and $fileCopied) {{
+        $cimSess = $null
+        try {{
+            $cimOpt = New-CimSessionOption -Protocol Dcom
+            $csParams = @{{ ComputerName = $targetHost; SessionOption = $cimOpt; ErrorAction = 'Stop' }}
+            if ($null -ne $cred) {{ $csParams['Credential'] = $cred }}
+            $cimSess = New-CimSession @csParams
+            $cmdLine = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Windows\Temp\trmm-auto-enroll.ps1'
+            $wmiOut = Invoke-CimMethod -CimSession $cimSess -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $cmdLine }} -ErrorAction Stop
+            if ($wmiOut.ReturnValue -eq 0) {{
+                return [pscustomobject]@{{ hostname = $h; success = $true; method = 'WMI-DCOM' }}
+            }}
+        }} catch {{}} finally {{
+            if ($null -ne $cimSess) {{ Remove-CimSession -CimSession $cimSess -ErrorAction SilentlyContinue }}
+        }}
+    }}
+
+    return [pscustomobject]@{{ hostname = $h; success = $false; method = 'Failed' }}
+}}
+
+$pool = [runspacefactory]::CreateRunspacePool(1, 5)
+$pool.Open()
+$jobs = @()
+try {{
+    foreach ($target in $hosts) {{
+        $ps = [powershell]::Create()
+        $ps.RunspacePool = $pool
+        [void]$ps.AddScript($workerScript).AddArgument([string]$target).AddArgument($remoteB64).AddArgument($cred).AddArgument($rawUser).AddArgument($rawPass)
+        $jobs += [pscustomobject]@{{ PS = $ps; Handle = $ps.BeginInvoke(); Host = $target }}
+    }}
+    $results = @()
+    foreach ($j in $jobs) {{
+        try {{
+            $res = $j.PS.EndInvoke($j.Handle)
+            if ($res) {{ $results += $res }}
+        }} catch {{}} finally {{ $j.PS.Dispose() }}
+    }}
+    @{{ ok = $true; results = @($results) }} | ConvertTo-Json -Depth 4 -Compress
+}} finally {{
+    $rawPass = $null; $cred = $null; $cfgJson = $null
+    $pool.Close(); $pool.Dispose()
+}}
+"""
+
+    ok_run, raw_run = _run_probe_powershell(probe, probe_runner_ps, timeout=95)
+    if not ok_run or not raw_run:
+        return 0, total_missing_active
+    r_str = str(raw_run).strip()
+    rs = r_str.find("{")
+    re_idx = r_str.rfind("}")
+    if rs == -1 or re_idx <= rs:
+        return 0, total_missing_active
+    try:
+        parsed_run = json.loads(r_str[rs : re_idx + 1])
+    except Exception:
+        return 0, total_missing_active
+    rows = parsed_run.get("results") or []
+    if isinstance(rows, dict):
+        rows = [rows]
+    ok_hosts = [str(r.get("hostname") or "") for r in rows if isinstance(r, dict) and r.get("success")]
+    if ok_hosts:
+        with suppress(Exception):
+            AuditLog.objects.create(
+                username="autopilot",
+                agent=probe.hostname,
+                agent_id=probe.agent_id,
+                object_type="agent",
+                action=AuditActionType.AGENT_INSTALL,
+                message=f"Piloto Automático AD (Stage 7) instalou Tactical RMM em {len(ok_hosts)} computador(es) do AD ({site.client.name}/{site.name}).",
+                debug_info={"hosts": ok_hosts, "probe": probe.hostname},
+            )
+    return len(ok_hosts), total_missing_active
