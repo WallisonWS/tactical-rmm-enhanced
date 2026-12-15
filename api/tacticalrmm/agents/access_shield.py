@@ -2737,6 +2737,14 @@ def _run_autonomous_ad_auto_enroll(
     if isinstance(ad_comps, dict):
         ad_comps = [ad_comps]
 
+    # 1b. Self-heal corrupted '\ufffd' (mojibake) & populate blank AD OU descriptions using clean live UTF-8 AD data
+    with suppress(Exception):
+        _sync_clean_ad_descriptions(
+            existing_agents,
+            ad_comps=ad_comps,
+            domain_dns=str(ad_data.get("domain") or ""),
+        )
+
     # 2. Build exhaustive lookup of ALL existing Tactical RMM agents (zero duplicates!)
     existing_keys: set[str] = set()
     for ag in existing_agents:
@@ -3172,3 +3180,103 @@ try {{
                 debug_info={"hosts": ok_hosts, "probe": probe.hostname},
             )
     return len(ok_hosts), total_missing_active
+
+
+_PTBR_MOJIBAKE_FIXES: list[tuple[str, str]] = [
+    ("Recep\ufffd\ufffdo", "Recepção"),
+    ("RECEP\ufffd\ufffdO", "RECEPÇÃO"),
+    ("Recep\ufffdo", "Recepção"),
+    ("Plant\ufffdo", "Plantão"),
+    ("PLANT\ufffdO", "PLANTÃO"),
+    ("Administra\ufffd\ufffdo", "Administração"),
+    ("Coordena\ufffd\ufffdo", "Coordenação"),
+    ("Interna\ufffd\ufffdo", "Internação"),
+    ("Manuten\ufffd\ufffdo", "Manutenção"),
+    ("Dire\ufffd\ufffdo", "Direção"),
+    ("Aten\ufffd\ufffdo", "Atenção"),
+    ("Informa\ufffd\ufffdo", "Informação"),
+    ("Autoriza\ufffd\ufffdo", "Autorização"),
+    ("Fatura\ufffd\ufffdo", "Faturação"),
+    ("M\ufffddic", "Médic"),
+    ("Cl\ufffdnic", "Clínic"),
+    ("Diagn\ufffdstic", "Diagnóstic"),
+    ("Laborat\ufffdri", "Laboratóri"),
+    ("Farm\ufffdci", "Farmáci"),
+    ("Pr\ufffd-Exame", "Pré-Exame"),
+    ("P\ufffds-Exame", "Pós-Exame"),
+    ("Guich\ufffd", "Guichê"),
+    ("Sa\ufffdde", "Saúde"),
+    ("T\ufffdcnic", "Técnic"),
+]
+
+
+def _repair_mojibake_text(text: str) -> str:
+    if "\ufffd" not in text:
+        return text
+    out = text
+    for bad, good in _PTBR_MOJIBAKE_FIXES:
+        out = out.replace(bad, good)
+    # Catch remaining common Portuguese '\ufffd\ufffd' before 'o' (usually 'çã') or single '\ufffd' before 'o' (usually 'ã')
+    out = re.sub(r"\ufffd\ufffdo\b", "ção", out)
+    out = re.sub(r"\ufffd\ufffdO\b", "ÇÃO", out)
+    out = re.sub(r"\ufffdo\b", "ão", out)
+    out = re.sub(r"\ufffdO\b", "ÃO", out)
+    return out
+
+
+def _sync_clean_ad_descriptions(
+    agents: list[Agent],
+    *,
+    ad_comps: list[dict[str, Any]],
+    domain_dns: str = "",
+) -> int:
+    """
+    Repairs corrupted '\ufffd' characters in Agent.description and fills blank descriptions on
+    AD-joined computers using authoritative UTF-8 Distinguished Names straight from Active Directory.
+    Never overwrites healthy manual descriptions and never deletes anything.
+    """
+    ad_by_host: dict[str, dict[str, Any]] = {}
+    for item in ad_comps:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip().upper()
+        dns_h = str(item.get("dns_hostname") or "").strip().upper()
+        if name:
+            ad_by_host[name] = item
+            ad_by_host[name.split(".")[0]] = item
+        if dns_h:
+            ad_by_host[dns_h] = item
+            ad_by_host[dns_h.split(".")[0]] = item
+
+    updated = 0
+    for ag in agents:
+        cur_desc = str(ag.description or "")
+        has_mojibake = "\ufffd" in cur_desc
+        is_blank = not cur_desc.strip()
+        if not has_mojibake and not is_blank:
+            continue
+
+        h_up = (ag.hostname or "").strip().upper()
+        ad_item = ad_by_host.get(h_up) or ad_by_host.get(h_up.split(".")[0])
+        new_desc = ""
+
+        if ad_item and (has_mojibake and cur_desc.lstrip().upper().startswith("AD ") or is_blank):
+            dn = str(ad_item.get("distinguished_name") or "").strip()
+            dom = domain_dns.strip()
+            if not dom and ad_item.get("dns_hostname") and "." in str(ad_item["dns_hostname"]):
+                dom = str(ad_item["dns_hostname"]).split(".", 1)[1].strip()
+            parent_dn = dn
+            if dn and "," in dn and dn.upper().startswith("CN="):
+                parent_dn = dn.split(",", 1)[1].strip()
+            if parent_dn:
+                new_desc = f"AD [{dom} | {parent_dn}]" if dom else f"AD [{parent_dn}]"
+
+        if not new_desc and has_mojibake:
+            new_desc = _repair_mojibake_text(cur_desc)
+
+        if new_desc and new_desc != cur_desc:
+            ag.description = new_desc[:255]
+            with suppress(Exception):
+                ag.save(update_fields=["description"])
+                updated += 1
+    return updated
