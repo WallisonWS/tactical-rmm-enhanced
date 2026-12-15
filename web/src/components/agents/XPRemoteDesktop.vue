@@ -1,5 +1,9 @@
 <template>
-  <div ref="containerRef" class="column no-wrap fit" style="background: #0b1110; color: #f8fafc">
+  <div
+    ref="containerRef"
+    class="column no-wrap"
+    style="background: #0b1110; color: #f8fafc; width: 100vw; height: 100vh; overflow: hidden"
+  >
     <!-- Top Control Bar (CRD Palette) -->
     <q-bar
       class="q-px-sm"
@@ -144,21 +148,15 @@
 
     <!-- Main Viewport -->
     <div
+      ref="viewportRef"
       class="col relative-position flex flex-center"
-      style="overflow: hidden; background: #090C0B; height: calc(100vh - 34px)"
+      style="overflow: hidden; background: #090C0B; width: 100%; height: calc(100vh - 34px)"
     >
       <canvas
         v-show="connected && hasFrame"
         ref="canvasRef"
         tabindex="0"
-        style="
-          max-width: 100%;
-          max-height: 100%;
-          object-fit: contain;
-          outline: none;
-          cursor: default;
-          box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
-        "
+        :style="canvasDisplayStyle"
         @mousemove="onMouseMove"
         @mousedown="onMouseDown"
         @mouseup="onMouseUp"
@@ -344,8 +342,11 @@ const props = defineProps<{
 }>();
 
 const containerRef = ref<HTMLElement | null>(null);
+const viewportRef = ref<HTMLElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const cmdScrollRef = ref<HTMLElement | null>(null);
+const vpWidth = ref(typeof window !== "undefined" ? window.innerWidth : 1280);
+const vpHeight = ref(typeof window !== "undefined" ? Math.max(300, window.innerHeight - 34) : 768);
 
 const isOnline = ref(Boolean(props.initialOnline));
 const connected = ref(false);
@@ -375,6 +376,32 @@ const qualityLabel = computed(() => {
   if (quality.value >= 75) return "Alta";
   return "Equilibrado";
 });
+
+const canvasDisplayStyle = computed(() => {
+  const sw = Math.max(1, screenWidth.value || 1024);
+  const sh = Math.max(1, screenHeight.value || 768);
+  const availW = Math.max(320, vpWidth.value - 12);
+  const availH = Math.max(240, vpHeight.value - 12);
+  const scale = Math.min(availW / sw, availH / sh);
+  return {
+    width: `${Math.max(1, Math.round(sw * scale))}px`,
+    height: `${Math.max(1, Math.round(sh * scale))}px`,
+    outline: "none",
+    cursor: "default",
+    boxShadow: "0 8px 32px rgba(0, 0, 0, 0.55)",
+    display: "block",
+  };
+});
+
+function updateViewportSize() {
+  if (viewportRef.value) {
+    vpWidth.value = viewportRef.value.clientWidth || window.innerWidth;
+    vpHeight.value = viewportRef.value.clientHeight || Math.max(300, window.innerHeight - 34);
+  } else if (typeof window !== "undefined") {
+    vpWidth.value = window.innerWidth;
+    vpHeight.value = Math.max(300, window.innerHeight - 34);
+  }
+}
 
 function queueInput(ev: XPRemoteEvent, immediate = false) {
   if (!connected.value) return;
@@ -706,11 +733,16 @@ function handleUnload() {
 }
 
 onMounted(() => {
+  updateViewportSize();
+  window.addEventListener("resize", updateViewportSize);
+  document.addEventListener("fullscreenchange", updateViewportSize);
   window.addEventListener("pagehide", handleUnload);
   window.addEventListener("beforeunload", handleUnload);
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("resize", updateViewportSize);
+  document.removeEventListener("fullscreenchange", updateViewportSize);
   window.removeEventListener("pagehide", handleUnload);
   window.removeEventListener("beforeunload", handleUnload);
   handleUnload();
