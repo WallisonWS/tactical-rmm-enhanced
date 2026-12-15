@@ -6,7 +6,7 @@
     :operating-system="xpOperatingSystem"
     :initial-online="status === 'online'"
   />
-  <div v-else>
+  <div v-else ref="takeControlRootRef" style="background: #0b1110">
     <q-bar>
       <span class="text-caption q-mr-sm">
         Status do Agente TRMM:
@@ -194,6 +194,103 @@
         </q-tooltip>
       </q-btn>
       <q-btn
+        v-if="control && (meshConnected !== false || forceShowIframe)"
+        dense
+        unelevated
+        no-caps
+        size="sm"
+        class="q-mr-sm q-px-sm"
+        :icon="isFullscreenKeyboardLock ? 'fullscreen_exit' : 'fullscreen'"
+        :label="isFullscreenKeyboardLock ? 'Sair Tela Cheia (Teclado Travado)' : 'Modo TeamViewer (Teclado)'"
+        :style="
+          isFullscreenKeyboardLock
+            ? 'background: #16a34a; color: #FFFFFF; height: 24px; min-height: 24px; font-weight: 700'
+            : 'background: #0f766e; color: #FFFFFF; height: 24px; min-height: 24px; font-weight: 600'
+        "
+        @click="toggleTeamViewerFullscreen"
+      >
+        <q-tooltip max-width="340px">
+          <b>Modo TeamViewer (Tela Cheia + Trava de Teclado):</b><br />
+          Trava atalhos do teclado (<b>Win+R, Alt+Tab, Ctrl+T, Ctrl+W, F5, Esc</b>) diretamente na máquina remota para não abrirem no seu computador. Segure <b>ESC</b> por 2s para sair.
+        </q-tooltip>
+      </q-btn>
+      <q-btn-dropdown
+        v-if="agentPlat === 'windows' && control && (meshConnected !== false || forceShowIframe)"
+        dense
+        unelevated
+        no-caps
+        split
+        size="sm"
+        class="q-mr-md"
+        icon="keyboard"
+        label="Win+R"
+        style="background: #334155; color: #FFFFFF; height: 24px; min-height: 24px; padding: 0 6px"
+        @click="sendRemoteCombo('win_r')"
+      >
+        <q-list dense dark style="min-width: 245px; background: #0f172a">
+          <q-item-label header class="text-caption text-teal-3 q-py-xs">
+            Enviar atalho direto ao PC remoto (sem abrir no seu)
+          </q-item-label>
+          <q-item clickable v-close-popup @click="sendRemoteCombo('win_r')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="terminal" color="teal-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Win + R</q-item-label>
+              <q-item-label caption class="text-grey-4">Abrir Executar</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="sendRemoteCombo('win_e')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="folder" color="amber-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Win + E</q-item-label>
+              <q-item-label caption class="text-grey-4">Explorador de Arquivos</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="sendRemoteCombo('win_d')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="desktop_windows" color="light-blue-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Win + D</q-item-label>
+              <q-item-label caption class="text-grey-4">Mostrar Área de Trabalho</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="sendRemoteCombo('win_x')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="build" color="purple-3" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Win + X</q-item-label>
+              <q-item-label caption class="text-grey-4">Menu Admin / Gerenciador</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="sendRemoteCombo('win')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="apps" color="cyan-3" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Tecla Windows</q-item-label>
+              <q-item-label caption class="text-grey-4">Abrir Menu Iniciar</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-separator dark />
+          <q-item clickable v-close-popup @click="sendRemoteCombo('alt_tab')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="tab" color="green-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Alt + Tab</q-item-label>
+              <q-item-label caption class="text-grey-4">Alternar janelas no PC remoto</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="sendRemoteCombo('ctrl_shift_esc')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="memory" color="orange-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Ctrl + Shift + Esc</q-item-label>
+              <q-item-label caption class="text-grey-4">Gerenciador de Tarefas</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="sendRemoteCombo('ctrl_alt_del')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="security" color="red-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Ctrl + Alt + Del</q-item-label>
+              <q-item-label caption class="text-grey-4">Tela de Segurança Windows</q-item-label>
+            </q-item-section>
+          </q-item>
+        </q-list>
+      </q-btn-dropdown>
+      <q-btn
         class="q-mr-md"
         color="indigo-6"
         size="sm"
@@ -273,14 +370,14 @@
       />
       <q-space />
     </q-bar>
-    <div class="q-video relative-position" :style="{ height: `${$q.screen.height - 26}px` }">
+    <div class="q-video relative-position" style="height: calc(100vh - 28px)">
       <iframe
         v-if="control && (meshConnected !== false || forceShowIframe)"
         ref="meshIframeRef"
         :key="iframeKey"
         :src="control"
         tabindex="0"
-        allow="clipboard-read; clipboard-write; keyboard-map; fullscreen"
+        allow="clipboard-read; clipboard-write; keyboard-map; keyboard-lock; fullscreen"
         allowfullscreen
         frameborder="0"
         @load="onMeshIframeLoad"
@@ -737,7 +834,9 @@ export default {
         return false;
       }
     };
+    const takeControlRootRef = ref(null);
     const meshIframeRef = ref(null);
+    const isFullscreenKeyboardLock = ref(false);
     const overlaySessionId = ref("");
     const overlayActive = ref(false);
     const overlayAutoShowOnConnect = ref(readSavedOverlayAutoShow());
@@ -902,22 +1001,95 @@ export default {
       });
     }
 
+    function getMeshOrigin() {
+      try {
+        return control.value ? new URL(control.value).origin : "*";
+      } catch {
+        return "*";
+      }
+    }
+
     function focusMeshIframe(notifyChild = true) {
       try {
         const frame = meshIframeRef.value;
         if (!frame) return;
         frame.focus();
         if (notifyChild && frame.contentWindow && control.value) {
-          let targetOrigin = "*";
-          try {
-            targetOrigin = new URL(control.value).origin;
-          } catch {
-            targetOrigin = "*";
-          }
-          frame.contentWindow.postMessage({ type: "suporte_crd_focus_desk" }, targetOrigin);
+          frame.contentWindow.postMessage({ type: "suporte_crd_focus_desk" }, getMeshOrigin());
         }
       } catch {
         // ignore cross-origin focus restrictions
+      }
+    }
+
+    function sendRemoteCombo(combo) {
+      try {
+        const frame = meshIframeRef.value;
+        if (!frame || !frame.contentWindow || !control.value) return;
+        frame.focus();
+        frame.contentWindow.postMessage({ type: "suporte_crd_send_combo", combo }, getMeshOrigin());
+      } catch {
+        notifyError("Não foi possível enviar o atalho ao computador remoto.");
+      }
+    }
+
+    async function lockKeyboardIfSupported() {
+      try {
+        if (typeof navigator !== "undefined" && navigator.keyboard && typeof navigator.keyboard.lock === "function") {
+          await navigator.keyboard.lock();
+        }
+      } catch {
+        // Keyboard Lock API may be unavailable on non-Chromium browsers
+      }
+    }
+
+    function unlockKeyboardIfSupported() {
+      try {
+        if (typeof navigator !== "undefined" && navigator.keyboard && typeof navigator.keyboard.unlock === "function") {
+          navigator.keyboard.unlock();
+        }
+      } catch {
+        // ignore unlock errors
+      }
+    }
+
+    async function toggleTeamViewerFullscreen() {
+      try {
+        if (typeof document === "undefined") return;
+        if (document.fullscreenElement) {
+          unlockKeyboardIfSupported();
+          await document.exitFullscreen();
+          isFullscreenKeyboardLock.value = false;
+          return;
+        }
+        const target = takeControlRootRef.value || document.documentElement;
+        if (target && typeof target.requestFullscreen === "function") {
+          await target.requestFullscreen();
+          await lockKeyboardIfSupported();
+          isFullscreenKeyboardLock.value = true;
+          notifySuccess("Modo TeamViewer ativo: teclado travado no PC remoto! (Segure ESC 2s para sair)");
+          setTimeout(() => focusMeshIframe(true), 120);
+        }
+      } catch {
+        notifyWarning("Seu navegador bloqueou a Tela Cheia. Use o botão Win+R na barra ou clique novamente.");
+      }
+    }
+
+    function handleFullscreenChange() {
+      const inFs = typeof document !== "undefined" && Boolean(document.fullscreenElement);
+      isFullscreenKeyboardLock.value = inFs;
+      if (inFs) {
+        lockKeyboardIfSupported();
+        setTimeout(() => focusMeshIframe(true), 100);
+      } else {
+        unlockKeyboardIfSupported();
+      }
+    }
+
+    function handleChildMessage(ev) {
+      if (!ev || !ev.data || typeof ev.data !== "object") return;
+      if (ev.data.type === "suporte_crd_input_disabled") {
+        notifyWarning("Marque a caixinha [✓] Entrada no rodapé da tela remota antes de enviar comandos de teclado.");
       }
     }
 
@@ -1233,13 +1405,22 @@ export default {
       if (typeof window !== "undefined") {
         window.addEventListener("pagehide", handlePageHide);
         window.addEventListener("beforeunload", handlePageHide);
+        window.addEventListener("message", handleChildMessage);
+      }
+      if (typeof document !== "undefined") {
+        document.addEventListener("fullscreenchange", handleFullscreenChange);
       }
     });
 
     onBeforeUnmount(() => {
+      unlockKeyboardIfSupported();
       if (typeof window !== "undefined") {
         window.removeEventListener("pagehide", handlePageHide);
         window.removeEventListener("beforeunload", handlePageHide);
+        window.removeEventListener("message", handleChildMessage);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("fullscreenchange", handleFullscreenChange);
       }
       handlePageHide();
     });
@@ -1631,7 +1812,9 @@ export default {
       iframeKey,
       agentPlat,
       agentHostname,
+      takeControlRootRef,
       meshIframeRef,
+      isFullscreenKeyboardLock,
       overlayActive,
       overlayAutoShowOnConnect,
       overlayDesktopConnected,
@@ -1665,6 +1848,8 @@ export default {
       toggleOverlayNotifications,
       toggleOverlayAutoShowOnConnect,
       focusMeshIframe,
+      sendRemoteCombo,
+      toggleTeamViewerFullscreen,
       onMeshIframeLoad,
       formatChatTime,
       relaunchSupportOverlay,
