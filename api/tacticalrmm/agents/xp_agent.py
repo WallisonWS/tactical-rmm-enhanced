@@ -206,9 +206,27 @@ def get_xp_remote_session(agent_id: str) -> Optional[dict[str, Any]]:
     return None
 
 
+def _input_list_key(agent_id: str) -> str:
+    return f":1:xp_agent:input_list:{agent_id}"
+
+
+def _get_redis_client():
+    try:
+        inner = getattr(cache, "_cache", None)
+        if inner is not None and hasattr(inner, "get_client"):
+            return inner.get_client()
+    except Exception:
+        pass
+    return None
+
+
 def stop_xp_remote_session(agent_id: str) -> None:
     cache.delete(_remote_session_key(agent_id))
     cache.delete(_input_queue_key(agent_id))
+    r = _get_redis_client()
+    if r is not None:
+        with suppress(Exception):
+            r.delete(_input_list_key(agent_id))
 
 
 def store_xp_frame(agent_id: str, jpeg_bytes: bytes, width: int, height: int) -> dict[str, Any]:
@@ -239,17 +257,56 @@ def get_xp_frame(agent_id: str) -> tuple[Optional[dict[str, Any]], Optional[byte
 def enqueue_xp_input_events(agent_id: str, events: list[dict[str, Any]]) -> int:
     if not events:
         return 0
+    batch = [ev for ev in events[:60] if isinstance(ev, dict)]
+    if not batch:
+        return 0
+
+    r = _get_redis_client()
+    if r is not None:
+        try:
+            rkey = _input_list_key(agent_id)
+            serialized = [json.dumps(ev, separators=(",", ":")) for ev in batch]
+            pipe = r.pipeline()
+            pipe.rpush(rkey, *serialized)
+            pipe.ltrim(rkey, -120, -1)
+            pipe.expire(rkey, XP_REMOTE_SESSION_TTL)
+            res = pipe.execute()
+            return int(res[0] or len(serialized))
+        except Exception:
+            pass
+
     key = _input_queue_key(agent_id)
     existing = cache.get(key)
     queue = list(existing) if isinstance(existing, list) else []
-    queue.extend(events[:40])
-    if len(queue) > 80:
-        queue = queue[-80:]
+    queue.extend(batch)
+    if len(queue) > 120:
+        queue = queue[-120:]
     cache.set(key, queue, timeout=XP_REMOTE_SESSION_TTL)
     return len(queue)
 
 
 def drain_xp_input_events(agent_id: str) -> list[dict[str, Any]]:
+    r = _get_redis_client()
+    if r is not None:
+        try:
+            rkey = _input_list_key(agent_id)
+            pipe = r.pipeline(transaction=True)
+            pipe.lrange(rkey, 0, -1)
+            pipe.delete(rkey)
+            raw_items = pipe.execute()[0] or []
+            if raw_items:
+                parsed: list[dict[str, Any]] = []
+                for item in raw_items:
+                    with suppress(Exception):
+                        text = item.decode("utf-8") if isinstance(item, (bytes, bytearray)) else str(item)
+                        obj = json.loads(text)
+                        if isinstance(obj, dict):
+                            parsed.append(obj)
+                return parsed
+            return []
+        except Exception:
+            pass
+
     key = _input_queue_key(agent_id)
     existing = cache.get(key)
     if not isinstance(existing, list) or not existing:

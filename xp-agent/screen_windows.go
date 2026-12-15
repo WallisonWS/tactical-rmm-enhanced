@@ -6,8 +6,16 @@ import (
 	"hash/fnv"
 	"image"
 	"image/jpeg"
+	"sync"
 	"syscall"
 	"unsafe"
+)
+
+var (
+	screenCapMu sync.Mutex
+	capRawBuf   []byte
+	capRGBA     *image.RGBA
+	capJPEGBuf  bytes.Buffer
 )
 
 var (
@@ -128,7 +136,14 @@ func captureScreenJPEG(quality int, maxWidth int) ([]byte, uint64, int, int, err
 	bi.bmiHeader.biBitCount = 32
 	bi.bmiHeader.biCompression = 0 // BI_RGB
 
-	raw := make([]byte, w*h*4)
+	screenCapMu.Lock()
+	defer screenCapMu.Unlock()
+
+	neededRaw := w * h * 4
+	if len(capRawBuf) != neededRaw {
+		capRawBuf = make([]byte, neededRaw)
+	}
+	raw := capRawBuf
 	lines, _, _ := procGetDIBits.Call(
 		hdcMem,
 		hBmp,
@@ -164,7 +179,10 @@ func captureScreenJPEG(quality int, maxWidth int) ([]byte, uint64, int, int, err
 		}
 	}
 
-	img := image.NewRGBA(image.Rect(0, 0, outW, outH))
+	if capRGBA == nil || capRGBA.Bounds().Dx() != outW || capRGBA.Bounds().Dy() != outH {
+		capRGBA = image.NewRGBA(image.Rect(0, 0, outW, outH))
+	}
+	img := capRGBA
 	dst := img.Pix
 
 	if outW == w && outH == h {
@@ -198,9 +216,11 @@ func captureScreenJPEG(quality int, maxWidth int) ([]byte, uint64, int, int, err
 		quality = 92
 	}
 
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
+	capJPEGBuf.Reset()
+	if err := jpeg.Encode(&capJPEGBuf, img, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, 0, 0, 0, err
 	}
-	return buf.Bytes(), frameHash, w, h, nil
+	outBytes := make([]byte, capJPEGBuf.Len())
+	copy(outBytes, capJPEGBuf.Bytes())
+	return outBytes, frameHash, w, h, nil
 }

@@ -323,11 +323,13 @@ func pushJPEGFrame(cfg *AgentConfig, jpegBytes []byte, screenW, screenH int) err
 func runRemoteStreamingSession(cfg *AgentConfig, stopCh <-chan struct{}, qualityPtr *int, maxWPtr *int, stateMu *sync.Mutex) {
 	var lastHash uint64
 	var lastSent time.Time
+	frameKickCh := make(chan struct{}, 1)
 
-	// Input polling goroutine (fast 110ms loop for responsive mouse & keyboard)
+	// Ultra-responsive input polling goroutine (30ms idle, 15ms burst when active)
 	inputDone := make(chan struct{})
 	go func() {
 		defer close(inputDone)
+		defer releaseAllModifiers()
 		for {
 			select {
 			case <-stopCh:
@@ -337,20 +339,30 @@ func runRemoteStreamingSession(cfg *AgentConfig, stopCh <-chan struct{}, quality
 			var batch InputBatchResponse
 			url := fmt.Sprintf("%s/agents/xp-agent/input/%s/", cfg.APIURL, cfg.AgentID)
 			_, err := getJSON(url, cfg.AgentToken, &batch)
-			if err == nil && len(batch.Events) > 0 {
+			hadEvents := err == nil && len(batch.Events) > 0
+			if hadEvents {
 				for _, ev := range batch.Events {
 					executeRemoteInput(ev)
 				}
+				// Wake frame capture loop promptly so typed text / scroll renders instantaneously
+				select {
+				case frameKickCh <- struct{}{}:
+				default:
+				}
+			}
+			waitDur := 30 * time.Millisecond
+			if hadEvents {
+				waitDur = 15 * time.Millisecond
 			}
 			select {
 			case <-stopCh:
 				return
-			case <-time.After(110 * time.Millisecond):
+			case <-time.After(waitDur):
 			}
 		}
 	}()
 
-	// Frame capture loop (~6-8 FPS adaptive)
+	// High-fluidity adaptive frame capture loop (~14-18 FPS on LAN, wakes immediately after input)
 	for {
 		select {
 		case <-stopCh:
@@ -364,7 +376,7 @@ func runRemoteStreamingSession(cfg *AgentConfig, stopCh <-chan struct{}, quality
 		mw := *maxWPtr
 		stateMu.Unlock()
 		if q <= 0 {
-			q = 60
+			q = 52
 		}
 		if mw <= 0 {
 			mw = 1280
@@ -383,14 +395,17 @@ func runRemoteStreamingSession(cfg *AgentConfig, stopCh <-chan struct{}, quality
 		}
 
 		elapsed := time.Since(frameStart)
-		sleepDur := 150*time.Millisecond - elapsed
-		if sleepDur < 35*time.Millisecond {
-			sleepDur = 35 * time.Millisecond
+		sleepDur := 55*time.Millisecond - elapsed
+		if sleepDur < 15*time.Millisecond {
+			sleepDur = 15 * time.Millisecond
 		}
 		select {
 		case <-stopCh:
 			<-inputDone
 			return
+		case <-frameKickCh:
+			// Brief settle so GDI repaints the newly typed character or scrolled pane
+			time.Sleep(15 * time.Millisecond)
 		case <-time.After(sleepDur):
 		}
 	}

@@ -1039,14 +1039,30 @@ export async function downloadXPInstallerZip(payload: {
 }
 
 export interface XPRemoteEvent {
-  type: "move" | "mousedown" | "mouseup" | "click" | "dblclick" | "wheel" | "keydown" | "keyup" | "text" | "special";
+  type: "move" | "mousedown" | "mouseup" | "click" | "dblclick" | "wheel" | "keydown" | "keyup" | "combo" | "text" | "special";
   x?: number;
   y?: number;
   button?: "left" | "right" | "middle";
   delta_y?: number;
   vk?: number;
+  ctrl?: boolean;
+  shift?: boolean;
+  alt?: boolean;
+  meta?: boolean;
   text?: string;
-  special?: "win" | "alt_tab" | "taskmgr" | "ctrl_esc";
+  special?:
+    | "win"
+    | "win_r"
+    | "win_e"
+    | "win_d"
+    | "win_x"
+    | "win_l"
+    | "alt_tab"
+    | "alt_f4"
+    | "taskmgr"
+    | "ctrl_shift_esc"
+    | "ctrl_esc"
+    | "release_modifiers";
 }
 
 export async function xpRemoteAction(

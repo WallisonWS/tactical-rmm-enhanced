@@ -4,7 +4,7 @@
     class="column no-wrap"
     style="background: #0b1110; color: #f8fafc; width: 100vw; height: 100vh; overflow: hidden"
   >
-    <!-- Top Control Bar (CRD Palette) -->
+    <!-- Top Control Bar (CRD Palette — parity with TakeControl.vue / TeamViewer) -->
     <q-bar
       class="q-px-sm"
       style="background: linear-gradient(180deg, #1E332F 0%, #283F3B 100%); color: #FFFFFF; height: 34px"
@@ -46,12 +46,12 @@
         :label="`Qualidade: ${qualityLabel}`"
         style="background: #3C504D; color: #FFFFFF; height: 24px"
       >
-        <q-list dense dark style="background: #1E332F; min-width: 210px">
-          <q-item clickable v-close-popup @click="setQuality(42, 1024)">
-            <q-item-section>Turbo / Ultra Fluido (42% • 1024px)</q-item-section>
+        <q-list dense dark style="background: #1E332F; min-width: 230px">
+          <q-item clickable v-close-popup @click="setQuality(45, 1024)">
+            <q-item-section>Turbo / Ultra Fluido (45% • 1024px)</q-item-section>
           </q-item>
-          <q-item clickable v-close-popup @click="setQuality(58, 1280)">
-            <q-item-section>Equilibrado (58% • 1280px)</q-item-section>
+          <q-item clickable v-close-popup @click="setQuality(55, 1280)">
+            <q-item-section>Fluido / Recomendado (55% • 1280px)</q-item-section>
           </q-item>
           <q-item clickable v-close-popup @click="setQuality(82, 1600)">
             <q-item-section>Alta Nitidez (82% • 1600px)</q-item-section>
@@ -59,58 +59,136 @@
         </q-list>
       </q-btn-dropdown>
 
+      <q-checkbox
+        v-if="connected"
+        v-model="allowInput"
+        dense
+        dark
+        size="xs"
+        color="teal-4"
+        class="q-mr-sm text-caption text-weight-medium"
+        label="Entrada"
+        @update:model-value="onAllowInputToggle"
+      >
+        <q-tooltip>
+          <b>{{ allowInput ? "Entrada Liberada" : "Modo Somente Visualização" }}</b><br />
+          Marcado: mouse, scroll e teclado controlam o Windows XP.<br />
+          Desmarcado: apenas observa sem risco de clicar ou digitar.
+        </q-tooltip>
+      </q-checkbox>
+
       <q-space />
 
+      <!-- Modo TeamViewer (Fullscreen + Keyboard Lock) -->
       <q-btn
         v-if="connected"
         dense
-        flat
+        unelevated
         no-caps
         size="sm"
-        icon="apps"
-        label="Iniciar"
-        style="color: #99DDC8"
-        @click="sendSpecial('win')"
+        class="q-mr-sm q-px-sm"
+        :icon="isFullscreenKeyboardLock ? 'fullscreen_exit' : 'fullscreen'"
+        :label="isFullscreenKeyboardLock ? 'Sair Tela Cheia (Teclado Travado)' : 'Modo TeamViewer (Teclado)'"
+        :style="
+          isFullscreenKeyboardLock
+            ? 'background: #16a34a; color: #FFFFFF; height: 24px; min-height: 24px; font-weight: 700'
+            : 'background: #0f766e; color: #FFFFFF; height: 24px; min-height: 24px; font-weight: 600'
+        "
+        @click="toggleTeamViewerFullscreen"
       >
-        <q-tooltip>Enviar tecla Menu Iniciar (Win)</q-tooltip>
+        <q-tooltip max-width="340px">
+          <b>Modo TeamViewer (Tela Cheia + Trava de Teclado):</b><br />
+          Envia <b>Win+R, Alt+Tab, Ctrl+T, Ctrl+W, F5, Esc</b> direto para o Windows XP sem abrir no seu computador.
+          Segure <b>ESC</b> por 2s para sair.
+        </q-tooltip>
       </q-btn>
-      <q-btn
+
+      <!-- Win+R Split Dropdown (identical to TakeControl.vue) -->
+      <q-btn-dropdown
         v-if="connected"
         dense
-        flat
+        unelevated
         no-caps
+        split
         size="sm"
-        icon="tab"
-        label="Alt+Tab"
-        style="color: #99DDC8"
-        @click="sendSpecial('alt_tab')"
-      />
-      <q-btn
-        v-if="connected"
-        dense
-        flat
-        no-caps
-        size="sm"
-        icon="memory"
-        label="TaskMgr"
-        style="color: #99DDC8"
-        @click="sendSpecial('taskmgr')"
-      >
-        <q-tooltip>Abrir Gerenciador de Tarefas no XP</q-tooltip>
-      </q-btn>
-      <q-btn
-        v-if="connected"
-        dense
-        flat
-        no-caps
-        size="sm"
+        class="q-mr-sm"
         icon="keyboard"
-        label="Enviar Texto"
-        style="color: #99DDC8"
-        @click="showTypeDialog = true"
+        label="Win+R"
+        style="background: #334155; color: #FFFFFF; height: 24px; min-height: 24px; padding: 0 6px"
+        @click="sendSpecial('win_r')"
       >
-        <q-tooltip>Digitar texto ou senha com acentos no XP</q-tooltip>
-      </q-btn>
+        <q-list dense dark style="min-width: 265px; background: #0f172a">
+          <q-item-label header class="text-caption text-teal-3 q-py-xs">
+            Enviar atalho direto ao Windows XP (sem abrir no seu PC)
+          </q-item-label>
+          <q-item clickable v-close-popup @click="sendSpecial('win_r')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="terminal" color="teal-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Win + R</q-item-label>
+              <q-item-label caption class="text-grey-4">Abrir Executar</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="sendSpecial('win_e')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="folder" color="amber-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Win + E</q-item-label>
+              <q-item-label caption class="text-grey-4">Meu Computador / Explorador</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="sendSpecial('win_d')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="desktop_windows" color="light-blue-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Win + D</q-item-label>
+              <q-item-label caption class="text-grey-4">Mostrar Área de Trabalho</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="sendSpecial('win')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="apps" color="cyan-3" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Tecla Windows</q-item-label>
+              <q-item-label caption class="text-grey-4">Abrir Menu Iniciar</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-separator dark />
+          <q-item clickable v-close-popup @click="sendSpecial('alt_tab')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="tab" color="teal-2" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Alt + Tab</q-item-label>
+              <q-item-label caption class="text-grey-4">Alternar Janelas no XP</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="sendSpecial('alt_f4')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="close" color="red-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Alt + F4</q-item-label>
+              <q-item-label caption class="text-grey-4">Fechar Janela Ativa</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="sendSpecial('taskmgr')">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="memory" color="orange-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Gerenciador de Tarefas</q-item-label>
+              <q-item-label caption class="text-grey-4">Abrir TaskMgr (Ctrl+Shift+Esc)</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-separator dark />
+          <q-item clickable v-close-popup @click="pasteLocalClipboardToXP">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="content_paste" color="green-4" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Colar do Meu PC</q-item-label>
+              <q-item-label caption class="text-grey-4">Digita sua área de transferência no XP</q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-item clickable v-close-popup @click="showTypeDialog = true">
+            <q-item-section avatar style="min-width: 30px"><q-icon name="text_fields" color="indigo-3" size="18px" /></q-item-section>
+            <q-item-section>
+              <q-item-label>Enviar Texto / Senha</q-item-label>
+              <q-item-label caption class="text-grey-4">Janela para digitar texto longo ou com acentos</q-item-label>
+            </q-item-section>
+          </q-item>
+        </q-list>
+      </q-btn-dropdown>
+
       <q-btn
         v-if="connected"
         dense
@@ -129,21 +207,10 @@
         size="sm"
         icon="terminal"
         label="CMD XP"
-        class="q-ml-xs q-mr-xs q-px-sm"
+        class="q-ml-xs q-px-sm"
         style="background: #3C504D; color: #99DDC8; height: 24px"
-        @click="showCmdDrawer = !showCmdDrawer"
+        @click="toggleCmdDrawer"
       />
-      <q-btn
-        dense
-        flat
-        round
-        size="sm"
-        icon="fullscreen"
-        style="color: #99DDC8"
-        @click="toggleFullscreen"
-      >
-        <q-tooltip>Tela Cheia</q-tooltip>
-      </q-btn>
     </q-bar>
 
     <!-- Main Viewport -->
@@ -151,6 +218,7 @@
       ref="viewportRef"
       class="col relative-position flex flex-center"
       style="overflow: hidden; background: #090C0B; width: 100%; height: calc(100vh - 34px)"
+      @mousedown="onViewportBackgroundMouseDown"
     >
       <canvas
         v-show="connected && hasFrame"
@@ -158,13 +226,13 @@
         tabindex="0"
         :style="canvasDisplayStyle"
         @mousemove="onMouseMove"
-        @mousedown="onMouseDown"
+        @mousedown.stop="onMouseDown"
         @mouseup="onMouseUp"
         @dblclick="onDoubleClick"
         @contextmenu.prevent
-        @wheel.prevent="onWheel"
-        @keydown="onKeyDown"
-        @keyup="onKeyUp"
+        @wheel.prevent.stop="onWheel"
+        @focus="onCanvasFocus"
+        @blur="onCanvasBlur"
       />
 
       <!-- Disconnected / Waiting Placeholder -->
@@ -190,7 +258,7 @@
           {{
             connected
               ? "Conectado via TLS 1.2 nativo. O primeiro quadro aparecerá em até 2 segundos."
-              : `${operatingSystem || "Microsoft Windows XP"} • Clique em Conectar para visualizar e controlar mouse, teclado e terminal CMD.`
+              : `${operatingSystem || "Microsoft Windows XP"} • Clique em Conectar para visualizar e controlar mouse, scroll, teclado e terminal CMD.`
           }}
         </div>
         <div class="row q-gutter-sm justify-center">
@@ -222,7 +290,7 @@
           position: absolute;
           right: 12px;
           bottom: 10px;
-          background: rgba(30, 51, 47, 0.85);
+          background: rgba(20, 36, 33, 0.88);
           border: 1px solid #4A7E6E;
           color: #99DDC8;
           padding: 3px 10px;
@@ -231,7 +299,16 @@
           pointer-events: none;
         "
       >
-        {{ screenWidth }}×{{ screenHeight }} • Frame #{{ frameSeq }} • Clique na tela para digitar
+        {{ screenWidth }}×{{ screenHeight }} • Frame #{{ frameSeq }} •
+        <span :style="{ color: !allowInput ? '#fbbf24' : canvasFocused ? '#86efac' : '#cbd5e1', fontWeight: 700 }">
+          {{
+            !allowInput
+              ? "Somente Visualização"
+              : canvasFocused
+                ? "Teclado e Scroll: Ativos no XP"
+                : "Clique na tela XP para digitar"
+          }}
+        </span>
       </div>
 
       <!-- Slide-up Remote CMD Drawer -->
@@ -251,6 +328,7 @@
           border: 1px solid #99DDC8;
           background: #101716;
         "
+        @mousedown.stop
       >
         <div
           class="row items-center justify-between q-px-sm q-py-xs"
@@ -312,13 +390,22 @@
 
     <!-- Send Text Dialog (full Unicode / accents) -->
     <q-dialog v-model="showTypeDialog">
-      <q-card style="min-width: 360px">
+      <q-card style="min-width: 380px">
         <q-card-section class="q-pb-xs">
           <div class="text-subtitle1 text-weight-bold">Enviar Texto para {{ hostname }}</div>
-          <div class="text-caption text-grey-6">Digita o texto diretamente onde o cursor estiver no Windows XP (com suporte a acentos).</div>
+          <div class="text-caption text-grey-6">
+            Digita o texto diretamente onde o cursor estiver no Windows XP (com suporte a acentos e símbolos).
+          </div>
         </q-card-section>
         <q-card-section>
-          <q-input v-model="typeTextVal" outlined dense autofocus placeholder="Digite ou cole o texto aqui..." @keyup.enter="submitSendText" />
+          <q-input
+            v-model="typeTextVal"
+            outlined
+            dense
+            autofocus
+            placeholder="Digite ou cole o texto aqui..."
+            @keyup.enter="submitSendText"
+          />
         </q-card-section>
         <q-card-actions align="right">
           <q-btn flat no-caps label="Cancelar" v-close-popup />
@@ -332,7 +419,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { fetchXPRemoteFrame, xpRemoteAction, type XPRemoteEvent } from "@/api/enhanced";
-import { notifyError, notifySuccess } from "@/utils/notify";
+import { notifyError, notifySuccess, notifyWarning } from "@/utils/notify";
 
 const props = defineProps<{
   agentId: string;
@@ -355,8 +442,12 @@ const hasFrame = ref(false);
 const frameSeq = ref(0);
 const screenWidth = ref(1024);
 const screenHeight = ref(768);
-const quality = ref(62);
+const quality = ref(55);
 const maxWidth = ref(1280);
+
+const allowInput = ref(true);
+const canvasFocused = ref(false);
+const isFullscreenKeyboardLock = ref(false);
 
 const showTypeDialog = ref(false);
 const typeTextVal = ref("");
@@ -369,12 +460,13 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let frameLoopActive = false;
 let pendingInputs: XPRemoteEvent[] = [];
 let inputFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let inputInFlight = false;
 let lastMoveTs = 0;
 
 const qualityLabel = computed(() => {
   if (quality.value <= 48) return "Turbo";
   if (quality.value >= 75) return "Alta";
-  return "Equilibrado";
+  return "Fluido";
 });
 
 const canvasDisplayStyle = computed(() => {
@@ -387,7 +479,8 @@ const canvasDisplayStyle = computed(() => {
     width: `${Math.max(1, Math.round(sw * scale))}px`,
     height: `${Math.max(1, Math.round(sh * scale))}px`,
     outline: "none",
-    cursor: "default",
+    cursor: allowInput.value ? "default" : "not-allowed",
+    border: allowInput.value && canvasFocused.value ? "1px solid rgba(153, 221, 200, 0.55)" : "1px solid transparent",
     boxShadow: "0 8px 32px rgba(0, 0, 0, 0.55)",
     display: "block",
   };
@@ -403,33 +496,119 @@ function updateViewportSize() {
   }
 }
 
+function focusRemoteCanvas() {
+  if (!connected.value || !allowInput.value || showTypeDialog.value || showCmdDrawer.value) return;
+  canvasFocused.value = true;
+  nextTick(() => {
+    canvasRef.value?.focus({ preventScroll: true });
+  });
+}
+
+function releaseRemoteKeyboard(sendRelease = true) {
+  if (canvasFocused.value) {
+    canvasFocused.value = false;
+    if (sendRelease && connected.value) {
+      queueInput({ type: "special", special: "release_modifiers" }, true);
+    }
+  }
+}
+
+function onCanvasFocus() {
+  if (connected.value && allowInput.value && !showTypeDialog.value && !showCmdDrawer.value) {
+    canvasFocused.value = true;
+  }
+}
+
+function onCanvasBlur() {
+  releaseRemoteKeyboard(true);
+}
+
+function onViewportBackgroundMouseDown() {
+  // Clicking outside the remote XP screen releases keyboard back to local PC (TeamViewer style)
+  releaseRemoteKeyboard(true);
+}
+
+function onAllowInputToggle(enabled: boolean) {
+  if (!enabled) {
+    releaseRemoteKeyboard(true);
+  } else {
+    focusRemoteCanvas();
+  }
+}
+
+function toggleCmdDrawer() {
+  showCmdDrawer.value = !showCmdDrawer.value;
+  if (showCmdDrawer.value) {
+    releaseRemoteKeyboard(true);
+  } else {
+    focusRemoteCanvas();
+  }
+}
+
+function isLocalEditableTarget(target: EventTarget | null): boolean {
+  if (!target || !(target instanceof HTMLElement)) return false;
+  if (target === canvasRef.value) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return Boolean(target.isContentEditable);
+}
+
+// Strict serialized FIFO input queue: eliminates parallel HTTP race conditions and dropped keys/scrolls!
 function queueInput(ev: XPRemoteEvent, immediate = false) {
   if (!connected.value) return;
-  // Coalesce consecutive mouse moves so cursor never lags behind on Windows XP
-  if (ev.type === "move" && pendingInputs.length > 0 && pendingInputs[pendingInputs.length - 1].type === "move") {
+
+  const last = pendingInputs.length > 0 ? pendingInputs[pendingInputs.length - 1] : null;
+  if (ev.type === "move" && last && last.type === "move") {
     pendingInputs[pendingInputs.length - 1] = ev;
+  } else if (ev.type === "wheel" && last && last.type === "wheel") {
+    // Accumulate rapid scroll wheel ticks cleanly without flooding HTTP
+    last.x = ev.x;
+    last.y = ev.y;
+    last.delta_y = Math.round((last.delta_y || 0) + (ev.delta_y || 0));
+  } else if (ev.type === "text" && last && last.type === "text" && (last.text?.length || 0) < 32) {
+    // Coalesce rapid consecutive typed characters into one ordered text event
+    last.text = (last.text || "") + (ev.text || "");
   } else {
     pendingInputs.push(ev);
   }
-  if (immediate) {
+
+  if (immediate && !inputInFlight) {
+    if (inputFlushTimer) {
+      clearTimeout(inputFlushTimer);
+      inputFlushTimer = null;
+    }
     flushInputs();
     return;
   }
-  if (!inputFlushTimer) {
+  if (!inputFlushTimer && !inputInFlight) {
     inputFlushTimer = setTimeout(() => {
       inputFlushTimer = null;
       flushInputs();
-    }, 22);
+    }, 12);
   }
 }
 
 async function flushInputs() {
-  if (pendingInputs.length === 0) return;
-  const batch = pendingInputs.splice(0, pendingInputs.length);
+  if (inputInFlight || pendingInputs.length === 0) return;
+  inputInFlight = true;
   try {
-    await xpRemoteAction(props.agentId, { action: "input", events: batch });
-  } catch {
-    // ignore transient input errors
+    while (pendingInputs.length > 0 && connected.value) {
+      const batch = pendingInputs.splice(0, 40);
+      try {
+        await xpRemoteAction(props.agentId, { action: "input", events: batch });
+      } catch {
+        // ignore transient network errors
+        break;
+      }
+    }
+  } finally {
+    inputInFlight = false;
+    if (pendingInputs.length > 0 && connected.value && !inputFlushTimer) {
+      inputFlushTimer = setTimeout(() => {
+        inputFlushTimer = null;
+        flushInputs();
+      }, 12);
+    }
   }
 }
 
@@ -449,46 +628,52 @@ function mouseBtnName(btn: number): "left" | "right" | "middle" {
 }
 
 function onMouseMove(e: MouseEvent) {
-  if (!connected.value) return;
+  if (!connected.value || !allowInput.value) return;
   const now = Date.now();
-  if (now - lastMoveTs < 35) return;
+  if (now - lastMoveTs < 28) return;
   lastMoveTs = now;
   const { x, y } = normalizedCoords(e);
   queueInput({ type: "move", x, y });
 }
 
 function onMouseDown(e: MouseEvent) {
-  if (!connected.value) return;
-  canvasRef.value?.focus();
+  if (!connected.value || !allowInput.value) return;
+  focusRemoteCanvas();
   const { x, y } = normalizedCoords(e);
   queueInput({ type: "mousedown", x, y, button: mouseBtnName(e.button) }, true);
 }
 
 function onMouseUp(e: MouseEvent) {
-  if (!connected.value) return;
+  if (!connected.value || !allowInput.value) return;
   const { x, y } = normalizedCoords(e);
   queueInput({ type: "mouseup", x, y, button: mouseBtnName(e.button) }, true);
 }
 
 function onDoubleClick(e: MouseEvent) {
-  if (!connected.value) return;
+  if (!connected.value || !allowInput.value) return;
   const { x, y } = normalizedCoords(e);
   queueInput({ type: "dblclick", x, y }, true);
 }
 
 function onWheel(e: WheelEvent) {
-  if (!connected.value) return;
+  if (!connected.value || !allowInput.value) return;
+  e.preventDefault();
+  e.stopPropagation();
   const { x, y } = normalizedCoords(e);
-  queueInput({ type: "wheel", x, y, delta_y: e.deltaY }, true);
+  // Normalize deltaMode (0=pixels, 1=lines, 2=pages) and always send an integer delta_y!
+  let rawDelta = e.deltaY;
+  if (e.deltaMode === 1) rawDelta *= 40;
+  else if (e.deltaMode === 2) rawDelta *= 300;
+  if (!rawDelta) return;
+  const intDelta = rawDelta > 0 ? Math.max(100, Math.round(rawDelta)) : Math.min(-100, Math.round(rawDelta));
+  queueInput({ type: "wheel", x, y, delta_y: intDelta }, true);
 }
 
 const SPECIAL_VK_MAP: Record<string, number> = {
   Backspace: 0x08,
   Tab: 0x09,
   Enter: 0x0d,
-  Shift: 0x10,
-  Control: 0x11,
-  Alt: 0x12,
+  Pause: 0x13,
   Escape: 0x1b,
   " ": 0x20,
   PageUp: 0x21,
@@ -499,8 +684,10 @@ const SPECIAL_VK_MAP: Record<string, number> = {
   ArrowUp: 0x26,
   ArrowRight: 0x27,
   ArrowDown: 0x28,
+  PrintScreen: 0x2c,
   Insert: 0x2d,
   Delete: 0x2e,
+  ContextMenu: 0x5d,
   F1: 0x70,
   F2: 0x71,
   F3: 0x72,
@@ -515,49 +702,180 @@ const SPECIAL_VK_MAP: Record<string, number> = {
   F12: 0x7b,
 };
 
-function onKeyDown(e: KeyboardEvent) {
-  if (!connected.value || showTypeDialog.value) return;
-  e.preventDefault();
+const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "NumLock", "ScrollLock"]);
 
-  // Ctrl/Alt combos (e.g. Ctrl+C, Ctrl+V, Ctrl+A) -> use VK
-  if ((e.ctrlKey || e.altKey) && e.key.length === 1) {
-    const code = e.key.toUpperCase().charCodeAt(0);
-    if (code >= 0x30 && code <= 0x5a) {
-      queueInput({ type: "keydown", vk: code }, true);
-      return;
-    }
+function resolveComboVK(e: KeyboardEvent): number {
+  const sp = SPECIAL_VK_MAP[e.key];
+  if (sp) return sp;
+  if (e.code) {
+    if (/^Key[A-Z]$/.test(e.code)) return e.code.charCodeAt(3);
+    if (/^Digit[0-9]$/.test(e.code)) return e.code.charCodeAt(5);
   }
+  if (e.key && e.key.length === 1) {
+    const ch = e.key.toUpperCase().charCodeAt(0);
+    if ((ch >= 0x30 && ch <= 0x39) || (ch >= 0x41 && ch <= 0x5a)) return ch;
+  }
+  return 0;
+}
 
-  const vk = SPECIAL_VK_MAP[e.key];
-  if (vk) {
-    queueInput({ type: "keydown", vk }, true);
+function shouldHandleRemoteKeyboard(e: KeyboardEvent): boolean {
+  if (!connected.value || !allowInput.value) return false;
+  if (showTypeDialog.value || showCmdDrawer.value) return false;
+  if (isLocalEditableTarget(e.target)) return false;
+  return canvasFocused.value || isFullscreenKeyboardLock.value;
+}
+
+function onWindowKeyDown(e: KeyboardEvent) {
+  if (!shouldHandleRemoteKeyboard(e)) return;
+
+  // Ignore IME/dead-key prefix (e.g. pressing ´ or ~ on PT-BR ABNT2); the composed char arrives on next keydown!
+  if (e.key === "Dead" || e.key === "Process" || e.isComposing) return;
+
+  // Bare modifier keys: let combos handle them atomically so modifiers can NEVER stick on XP
+  if (MODIFIER_KEYS.has(e.key)) {
+    if (e.key === "Alt" || e.key === "Meta") {
+      e.preventDefault();
+    }
     return;
   }
 
-  // Printable Unicode character (including Portuguese accents ç, ã, é, ô)
-  if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+  e.preventDefault();
+  e.stopPropagation();
+
+  const lowerKey = e.key.toLowerCase();
+
+  // TeamViewer / Windows Meta shortcuts (work natively when Modo TeamViewer Fullscreen Keyboard Lock is active)
+  if (e.metaKey) {
+    if (lowerKey === "r") {
+      sendSpecial("win_r");
+      return;
+    }
+    if (lowerKey === "e") {
+      sendSpecial("win_e");
+      return;
+    }
+    if (lowerKey === "d") {
+      sendSpecial("win_d");
+      return;
+    }
+    if (lowerKey === "x") {
+      sendSpecial("win_x");
+      return;
+    }
+    const mvk = resolveComboVK(e);
+    if (mvk) {
+      queueInput({ type: "combo", vk: mvk, meta: true, shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey }, true);
+    }
+    return;
+  }
+
+  // PT-BR ABNT2 AltGr printable symbols (e.g. AltGr+Q = '/', AltGr+W = '?', AltGr+E = '°', AltGr+] = 'º')
+  const isAltGrPrintable =
+    e.key.length === 1 &&
+    (e.getModifierState?.("AltGraph") || (e.ctrlKey && e.altKey && !/^[a-zA-Z]$/.test(e.key)));
+  if (isAltGrPrintable) {
+    queueInput({ type: "text", text: e.key }, true);
+    return;
+  }
+
+  // Dedicated high-frequency Windows shortcuts
+  if (e.ctrlKey && e.shiftKey && e.key === "Escape") {
+    sendSpecial("taskmgr");
+    return;
+  }
+  if (e.altKey && !e.ctrlKey && e.key === "F4") {
+    sendSpecial("alt_f4");
+    return;
+  }
+  if (e.altKey && !e.ctrlKey && e.key === "Tab") {
+    sendSpecial("alt_tab");
+    return;
+  }
+
+  // Ctrl / Alt combos (Ctrl+C, Ctrl+V, Ctrl+A, Ctrl+Z, Ctrl+X, Ctrl+S, Ctrl+F, Ctrl+Arrow, Alt+letter, etc.)
+  if (e.ctrlKey || e.altKey) {
+    const cvk = resolveComboVK(e);
+    if (cvk) {
+      queueInput(
+        { type: "combo", vk: cvk, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey },
+        true,
+      );
+    }
+    return;
+  }
+
+  // Special / Navigation / Function keys (with optional Shift for selection: Shift+Arrow, Shift+Home, Shift+Tab)
+  const spVk = SPECIAL_VK_MAP[e.key];
+  if (spVk) {
+    if (e.shiftKey && e.key !== " ") {
+      queueInput({ type: "combo", vk: spVk, shift: true }, true);
+    } else {
+      queueInput({ type: "keydown", vk: spVk }, true);
+    }
+    return;
+  }
+
+  // Any printable character (letters, digits, punctuation, Portuguese accents á/é/í/ó/ú/ã/õ/ç/â/ê/ô)
+  if (e.key.length === 1) {
     queueInput({ type: "text", text: e.key }, true);
   }
 }
 
-function onKeyUp(e: KeyboardEvent) {
-  if (!connected.value || showTypeDialog.value) return;
-  e.preventDefault();
-  if ((e.ctrlKey || e.altKey) && e.key.length === 1) {
-    const code = e.key.toUpperCase().charCodeAt(0);
-    if (code >= 0x30 && code <= 0x5a) {
-      queueInput({ type: "keyup", vk: code }, true);
-      return;
-    }
-  }
-  const vk = SPECIAL_VK_MAP[e.key];
-  if (vk) {
-    queueInput({ type: "keyup", vk }, true);
+function onWindowKeyUp(e: KeyboardEvent) {
+  if (!shouldHandleRemoteKeyboard(e)) return;
+  if (MODIFIER_KEYS.has(e.key) || e.key === "Dead" || e.key === "Process") return;
+  if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+
+  const spVk = SPECIAL_VK_MAP[e.key];
+  if (spVk) {
+    e.preventDefault();
+    e.stopPropagation();
+    queueInput({ type: "keyup", vk: spVk }, true);
   }
 }
 
-function sendSpecial(special: "win" | "alt_tab" | "taskmgr" | "ctrl_esc") {
+function sendSpecial(
+  special:
+    | "win"
+    | "win_r"
+    | "win_e"
+    | "win_d"
+    | "win_x"
+    | "win_l"
+    | "alt_tab"
+    | "alt_f4"
+    | "taskmgr"
+    | "ctrl_shift_esc"
+    | "ctrl_esc"
+    | "release_modifiers",
+) {
+  if (!allowInput.value && special !== "release_modifiers") {
+    notifyWarning("Marque [✓] Entrada na barra superior para enviar comandos ao Windows XP.");
+    return;
+  }
   queueInput({ type: "special", special }, true);
+  if (special !== "release_modifiers") {
+    focusRemoteCanvas();
+  }
+}
+
+async function pasteLocalClipboardToXP() {
+  if (!allowInput.value) {
+    notifyWarning("Marque [✓] Entrada na barra superior antes de colar no Windows XP.");
+    return;
+  }
+  try {
+    const txt = await navigator.clipboard.readText();
+    if (!txt) {
+      notifyWarning("Sua área de transferência está vazia.");
+      return;
+    }
+    queueInput({ type: "text", text: txt.slice(0, 2000) }, true);
+    focusRemoteCanvas();
+    notifySuccess("Texto enviado para o Windows XP!");
+  } catch {
+    showTypeDialog.value = true;
+  }
 }
 
 function submitSendText() {
@@ -566,6 +884,7 @@ function submitSendText() {
   queueInput({ type: "text", text: txt }, true);
   typeTextVal.value = "";
   showTypeDialog.value = false;
+  focusRemoteCanvas();
 }
 
 function setQuality(q: number, mw: number) {
@@ -574,6 +893,63 @@ function setQuality(q: number, mw: number) {
   if (connected.value) {
     xpRemoteAction(props.agentId, { action: "heartbeat", quality: q, max_width: mw }).catch(() => {});
   }
+  focusRemoteCanvas();
+}
+
+async function toggleTeamViewerFullscreen() {
+  const el = containerRef.value;
+  if (!el) return;
+  const navKb = (navigator as unknown as { keyboard?: { lock?: (keys?: string[]) => Promise<void>; unlock?: () => void } }).keyboard;
+  if (document.fullscreenElement) {
+    try {
+      navKb?.unlock?.();
+    } catch {
+      // ignore
+    }
+    await document.exitFullscreen().catch(() => {});
+    return;
+  }
+  try {
+    await el.requestFullscreen();
+    if (navKb && typeof navKb.lock === "function") {
+      await navKb
+        .lock([
+          "MetaLeft",
+          "MetaRight",
+          "AltLeft",
+          "AltRight",
+          "Tab",
+          "Escape",
+          "KeyR",
+          "KeyE",
+          "KeyD",
+          "KeyW",
+          "KeyT",
+          "KeyN",
+          "F5",
+        ])
+        .catch(() => {});
+    }
+    focusRemoteCanvas();
+  } catch {
+    notifyWarning("Não foi possível ativar o Modo Tela Cheia no navegador.");
+  }
+}
+
+function handleFullscreenChange() {
+  const active = Boolean(document.fullscreenElement);
+  isFullscreenKeyboardLock.value = active;
+  if (!active) {
+    const navKb = (navigator as unknown as { keyboard?: { unlock?: () => void } }).keyboard;
+    try {
+      navKb?.unlock?.();
+    } catch {
+      // ignore
+    }
+  } else {
+    focusRemoteCanvas();
+  }
+  updateViewportSize();
 }
 
 async function drawBlobToCanvas(blob: Blob) {
@@ -582,7 +958,8 @@ async function drawBlobToCanvas(blob: Blob) {
   const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx) return;
 
-  // Prefer hardware-accelerated off-thread createImageBitmap when available (smoother & faster than Image())
+  const wasFirstFrame = !hasFrame.value;
+
   if (typeof createImageBitmap === "function") {
     let bmp: ImageBitmap | null = null;
     try {
@@ -593,9 +970,10 @@ async function drawBlobToCanvas(blob: Blob) {
       }
       ctx.drawImage(bmp, 0, 0);
       hasFrame.value = true;
+      if (wasFirstFrame && allowInput.value) focusRemoteCanvas();
       return;
     } catch {
-      // fallback to HTMLImageElement below
+      // fallback below
     } finally {
       bmp?.close();
     }
@@ -612,6 +990,7 @@ async function drawBlobToCanvas(blob: Blob) {
         }
         ctx.drawImage(img, 0, 0);
         hasFrame.value = true;
+        if (wasFirstFrame && allowInput.value) focusRemoteCanvas();
         resolve();
       };
       img.onerror = reject;
@@ -639,8 +1018,7 @@ async function runFrameLoop() {
     } catch {
       // ignore transient poll errors
     }
-    // Adaptive interval: ultra-fast 25ms when actively streaming changes, 65ms when screen is idle
-    await new Promise((r) => setTimeout(r, gotNewFrame ? 25 : 65));
+    await new Promise((r) => setTimeout(r, gotNewFrame ? 20 : 50));
   }
 }
 
@@ -684,6 +1062,7 @@ async function disconnect(keepalive = false) {
   frameLoopActive = false;
   connected.value = false;
   hasFrame.value = false;
+  canvasFocused.value = false;
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
@@ -709,16 +1088,6 @@ function downloadScreenshot() {
   a.download = `Captura_${props.hostname || "WinXP"}_${Date.now()}.png`;
   a.click();
   notifySuccess("Captura de tela salva!");
-}
-
-function toggleFullscreen() {
-  const el = containerRef.value;
-  if (!el) return;
-  if (document.fullscreenElement) {
-    document.exitFullscreen().catch(() => {});
-  } else {
-    el.requestFullscreen?.().catch(() => {});
-  }
 }
 
 async function runRemoteCmd() {
@@ -753,6 +1122,16 @@ async function runRemoteCmd() {
   }
 }
 
+function handleWindowBlur() {
+  releaseRemoteKeyboard(true);
+}
+
+function handleVisibilityChange() {
+  if (document.hidden) {
+    releaseRemoteKeyboard(true);
+  }
+}
+
 function handleUnload() {
   if (connected.value) {
     disconnect(true);
@@ -762,7 +1141,11 @@ function handleUnload() {
 onMounted(() => {
   updateViewportSize();
   window.addEventListener("resize", updateViewportSize);
-  document.addEventListener("fullscreenchange", updateViewportSize);
+  window.addEventListener("keydown", onWindowKeyDown, true);
+  window.addEventListener("keyup", onWindowKeyUp, true);
+  window.addEventListener("blur", handleWindowBlur);
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  document.addEventListener("fullscreenchange", handleFullscreenChange);
   window.addEventListener("pagehide", handleUnload);
   window.addEventListener("beforeunload", handleUnload);
   if (props.initialOnline) {
@@ -772,7 +1155,11 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("resize", updateViewportSize);
-  document.removeEventListener("fullscreenchange", updateViewportSize);
+  window.removeEventListener("keydown", onWindowKeyDown, true);
+  window.removeEventListener("keyup", onWindowKeyUp, true);
+  window.removeEventListener("blur", handleWindowBlur);
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
+  document.removeEventListener("fullscreenchange", handleFullscreenChange);
   window.removeEventListener("pagehide", handleUnload);
   window.removeEventListener("beforeunload", handleUnload);
   handleUnload();
