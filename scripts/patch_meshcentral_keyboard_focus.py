@@ -197,11 +197,22 @@ def patch_file(path: str) -> str:
         end = raw.index(MARKER_END) + len(MARKER_END)
         updated = raw[:start] + PATCH_SNIPPET + raw[end:]
         status = "updated"
-    elif "</body>" in raw:
-        updated = raw.replace("</body>", PATCH_SNIPPET + "\n</body>", 1)
-        status = "patched"
     else:
-        return "skipped_no_body_tag"
+        import re
+
+        m_body = re.search(r"</body\s*>", raw, re.IGNORECASE)
+        m_html = re.search(r"</html\s*>", raw, re.IGNORECASE)
+        if m_body:
+            idx = m_body.start()
+            updated = raw[:idx] + PATCH_SNIPPET + "\n" + raw[idx:]
+            status = "patched_before_body"
+        elif m_html:
+            idx = m_html.start()
+            updated = raw[:idx] + PATCH_SNIPPET + "\n" + raw[idx:]
+            status = "patched_before_html"
+        else:
+            updated = raw + "\n" + PATCH_SNIPPET + "\n"
+            status = "patched_eof"
 
     if updated != raw:
         tmp = path + ".tmp"
