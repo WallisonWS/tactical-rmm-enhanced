@@ -176,39 +176,73 @@ class XPAgentRegisterView(APIView):
             boot_time = None
 
         with transaction.atomic():
-            agent = Agent(
-                agent_id=agent_id,
-                hostname=hostname,
-                site=site,
-                monitoring_type=mon_type,
-                description=desc or "Agente Windows XP (Suporte CRD)",
-                mesh_node_id="",
-                goarch=GoArch.i386,
-                plat=AgentPlat.WINDOWS,
-                version=XP_AGENT_VERSION,
-                operating_system=os_str,
-                logged_in_username=user_str,
-                last_logged_in_user=user_str,
-                public_ip=client_ip or None,
-                total_ram=total_ram,
-                disks=disks,
-                boot_time=boot_time,
-                wmi_detail=wmi_detail,
-                last_seen=djangotime.now(),
-            )
-            agent.save()
+            existing_xp = None
+            for cand in Agent.objects.filter(site=site, hostname__iexact=hostname).order_by("-last_seen"):
+                if is_xp_native_agent(cand):
+                    existing_xp = cand
+                    break
 
-            user = User.objects.create_user(  # type: ignore
-                username=agent_id,
-                agent=agent,
-                password=make_random_password(len=60),
-            )
-            token = Token.objects.create(user=user)
+            if existing_xp is not None:
+                agent = existing_xp
+                agent.hostname = hostname
+                agent.monitoring_type = mon_type
+                if desc and (not agent.description or agent.description == "Agente Windows XP (Suporte CRD)"):
+                    agent.description = desc
+                agent.version = XP_AGENT_VERSION
+                agent.operating_system = os_str
+                agent.logged_in_username = user_str
+                agent.last_logged_in_user = user_str
+                if client_ip:
+                    agent.public_ip = client_ip
+                agent.total_ram = total_ram
+                agent.disks = disks
+                agent.boot_time = boot_time
+                agent.wmi_detail = wmi_detail
+                agent.last_seen = djangotime.now()
+                agent.save()
 
-            if mon_type == AgentMonType.WORKSTATION:
-                WinUpdatePolicy(agent=agent, run_time_days=[5, 6]).save()
+                user = User.objects.filter(agent=agent).first()
+                if user is None:
+                    user = User.objects.create_user(  # type: ignore
+                        username=agent.agent_id,
+                        agent=agent,
+                        password=make_random_password(len=60),
+                    )
+                token, _ = Token.objects.get_or_create(user=user)
             else:
-                WinUpdatePolicy(agent=agent).save()
+                agent = Agent(
+                    agent_id=agent_id,
+                    hostname=hostname,
+                    site=site,
+                    monitoring_type=mon_type,
+                    description=desc or "Agente Windows XP (Suporte CRD)",
+                    mesh_node_id="",
+                    goarch=GoArch.i386,
+                    plat=AgentPlat.WINDOWS,
+                    version=XP_AGENT_VERSION,
+                    operating_system=os_str,
+                    logged_in_username=user_str,
+                    last_logged_in_user=user_str,
+                    public_ip=client_ip or None,
+                    total_ram=total_ram,
+                    disks=disks,
+                    boot_time=boot_time,
+                    wmi_detail=wmi_detail,
+                    last_seen=djangotime.now(),
+                )
+                agent.save()
+
+                user = User.objects.create_user(  # type: ignore
+                    username=agent_id,
+                    agent=agent,
+                    password=make_random_password(len=60),
+                )
+                token = Token.objects.create(user=user)
+
+                if mon_type == AgentMonType.WORKSTATION:
+                    WinUpdatePolicy(agent=agent, run_time_days=[5, 6]).save()
+                else:
+                    WinUpdatePolicy(agent=agent).save()
 
             with suppress(Exception):
                 AuditLog.objects.create(
@@ -217,8 +251,12 @@ class XPAgentRegisterView(APIView):
                     agent_id=agent.agent_id,
                     object_type=AuditObjType.AGENT,
                     action=AuditActionType.AGENT_INSTALL,
-                    message=f"Agente Windows XP instalado em {agent.hostname} ({os_str})",
-                    debug_info={"ip": client_ip, "xp_native": True},
+                    message=(
+                        f"Agente Windows XP reconectado sem duplicata em {agent.hostname} ({os_str})"
+                        if existing_xp is not None
+                        else f"Agente Windows XP instalado em {agent.hostname} ({os_str})"
+                    ),
+                    debug_info={"ip": client_ip, "xp_native": True, "reused": existing_xp is not None},
                 )
 
         return Response(

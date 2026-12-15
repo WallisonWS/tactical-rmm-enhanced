@@ -686,7 +686,16 @@ export default {
         }
         // Reverse LDAP order (leaf -> parent) to readable hierarchy (Sector / Sub-sector)
         const ordered = parts.reverse();
-        const label = ordered.length > 0 ? ordered.join(" › ") : domain;
+        let label = ordered.length > 0 ? ordered.join(" › ") : "";
+        if (!label) {
+          // Distinguish root containers (e.g. CN=Computers vs OU=Computadores,OU=CRD vs root domain)
+          const rawNodes = [];
+          for (const seg of dn.split(",")) {
+            const m = seg.trim().match(/^(?:OU|CN)=(.+)$/i);
+            if (m && m[1].trim()) rawNodes.push(m[1].trim());
+          }
+          label = rawNodes.length > 0 ? rawNodes.reverse().join(" › ") : domain;
+        }
         return { isAd: true, text: label };
       }
       return { isAd: false, text: raw };

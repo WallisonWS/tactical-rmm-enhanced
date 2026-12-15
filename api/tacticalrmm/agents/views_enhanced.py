@@ -1969,6 +1969,8 @@ class FleetSyncAndCleanupView(APIView):
         wake_overdue = bool(request.data.get("wake_overdue", True))
         verify_online = bool(request.data.get("verify_online", True))
 
+        from agents.xp_agent import is_xp_native_agent
+
         all_agents = list(
             Agent.objects.filter_by_role(request.user).select_related("site__client")
         )
@@ -1977,8 +1979,12 @@ class FleetSyncAndCleanupView(APIView):
         deduplicated_agents: list[str] = []
 
         # 1. Probe real-time NATS connectivity across offline/overdue and (optionally) online agents
+        # (Skip Windows XP native HTTPS agents — they do not use NATS and must never be demoted by NATS ping!)
         candidates = [
-            a for a in all_agents if verify_online or a.status != AGENT_STATUS_ONLINE
+            a
+            for a in all_agents
+            if (verify_online or a.status != AGENT_STATUS_ONLINE)
+            and not is_xp_native_agent(a)
         ]
 
         async def _probe_candidates(
@@ -2064,6 +2070,33 @@ class FleetSyncAndCleanupView(APIView):
                             )
                             stale_dup.delete()
 
+        # 2.5 Sync live Active Directory folder/OU moves for ALL AD-joined computers
+        ad_ou_synced = 0
+        ad_ou_moved = 0
+        with suppress(Exception):
+            from agents.access_shield import (
+                _fetch_ad_directory_via_probe,
+                _pick_system_domain_probe,
+                _sync_clean_ad_descriptions,
+            )
+
+            probe_sync = _pick_system_domain_probe()
+            if probe_sync:
+                ad_live = _fetch_ad_directory_via_probe(probe_sync, timeout=25)
+                if isinstance(ad_live, dict) and ad_live.get("ok"):
+                    ad_c = ad_live.get("computers") or []
+                    if isinstance(ad_c, dict):
+                        ad_c = [ad_c]
+                    refreshed_for_ad = list(
+                        Agent.objects.filter_by_role(request.user).select_related("site__client")
+                    )
+                    ad_ou_synced, ad_ou_moved = _sync_clean_ad_descriptions(
+                        refreshed_for_ad,
+                        ad_comps=ad_c,
+                        domain_dns=str(ad_live.get("domain") or ""),
+                        return_breakdown=True,
+                    )
+
         with suppress(Exception):
             from core.utils import clear_entire_cache
 
@@ -2089,6 +2122,8 @@ class FleetSyncAndCleanupView(APIView):
                 "demoted_hostnames": demoted_agents,
                 "deduplicated_count": len(deduplicated_agents),
                 "deduplicated_hostnames": deduplicated_agents,
+                "ad_ou_synced": ad_ou_synced,
+                "ad_ou_moved": ad_ou_moved,
                 "timestamp": djangotime.now().isoformat(),
             }
         )
@@ -2532,6 +2567,16 @@ class FleetADDirectoryAuditView(APIView):
         ad_computers_raw = ad_data.get("computers") or []
         if isinstance(ad_computers_raw, dict):
             ad_computers_raw = [ad_computers_raw]
+
+        # Immediately sync any AD folder/OU moves into Agent.description whenever AD Audit refreshes!
+        with suppress(Exception):
+            from agents.access_shield import _sync_clean_ad_descriptions
+
+            _sync_clean_ad_descriptions(
+                all_agents,
+                ad_comps=ad_computers_raw,
+                domain_dns=str(ad_data.get("domain") or ""),
+            )
 
         rows: List[Dict[str, Any]] = []
         folders: Dict[str, Dict[str, Any]] = {}

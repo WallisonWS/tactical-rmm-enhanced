@@ -58,9 +58,36 @@
             <q-badge v-if="overlayUnreadCount > 0" color="positive" text-color="white" rounded>
               {{ overlayUnreadCount }}
             </q-badge>
+            <q-tooltip>
+              {{
+                overlayActive
+                  ? "Atalho Suporte CRD VISÍVEL na tela do PC remoto"
+                  : "Atalho OCULTO no PC remoto (clique na seta para exibir quando quiser)"
+              }}
+            </q-tooltip>
           </div>
         </template>
-        <q-list dense dark style="min-width: 265px; background: #283F3B">
+        <q-list dense dark style="min-width: 300px; background: #283F3B">
+          <q-item style="background: rgba(15, 29, 26, 0.72); border-bottom: 1px solid rgba(153, 221, 200, 0.18)">
+            <q-item-section avatar style="min-width: 28px">
+              <span
+                style="width: 10px; height: 10px; border-radius: 50%; display: inline-block"
+                :style="{ background: overlayActive ? '#95BF74' : '#94a3b8' }"
+              />
+            </q-item-section>
+            <q-item-section>
+              <q-item-label class="text-weight-bold" style="font-size: 12px; color: #FFFFFF">
+                {{ overlayActive ? "Atalho VISÍVEL no PC remoto" : "Atalho OCULTO no PC remoto" }}
+              </q-item-label>
+              <q-item-label caption style="color: #B6CEC8; font-size: 10.5px">
+                {{
+                  overlayAutoShowOnConnect
+                    ? "Modo automático: abre ao conectar"
+                    : "Modo silencioso: só abre se você selecionar"
+                }}
+              </q-item-label>
+            </q-item-section>
+          </q-item>
           <q-item clickable v-close-popup @click="toggleOverlayChat">
             <q-item-section avatar>
               <q-icon name="forum" style="color: #99DDC8" />
@@ -70,15 +97,58 @@
               <q-item-label caption style="color: #CFE0DC">Conversar direto com o cliente do outro lado</q-item-label>
             </q-item-section>
           </q-item>
+          <q-separator dark />
           <q-item clickable v-close-popup @click="relaunchSupportOverlay">
             <q-item-section avatar>
-              <q-icon name="open_in_new" style="color: #95BF74" />
+              <q-icon name="visibility" style="color: #95BF74" />
             </q-item-section>
             <q-item-section>
-              <q-item-label>Reexibir Atalho no PC</q-item-label>
-              <q-item-label caption style="color: #CFE0DC">Mostra o painel Suporte CRD no canto da tela</q-item-label>
+              <q-item-label class="text-weight-bold" style="color: #DDF3DF">
+                {{ overlayActive ? "Reexibir / Trazer Atalho para Frente" : "Exibir Atalho no PC Agora" }}
+              </q-item-label>
+              <q-item-label caption style="color: #CFE0DC">Mostra o painel Suporte CRD na tela do cliente</q-item-label>
             </q-item-section>
           </q-item>
+          <q-item
+            clickable
+            v-close-popup
+            :disable="!overlayActive && !overlaySessionId"
+            @click="dismissSupportOverlay"
+          >
+            <q-item-section avatar>
+              <q-icon name="visibility_off" color="red-3" />
+            </q-item-section>
+            <q-item-section>
+              <q-item-label class="text-weight-bold" :style="{ color: overlayActive ? '#fecaca' : '#94a3b8' }">
+                Não Exibir / Ocultar Atalho no PC
+              </q-item-label>
+              <q-item-label caption style="color: #CFE0DC">
+                Esconde o painel da máquina (não reabre sozinho)
+              </q-item-label>
+            </q-item-section>
+          </q-item>
+          <q-separator dark />
+          <q-item tag="label" clickable @click.stop>
+            <q-item-section>
+              <q-item-label style="font-size: 12.5px">Exibir atalho automaticamente ao acessar</q-item-label>
+              <q-item-label caption style="color: #CFE0DC; font-size: 10.5px">
+                {{
+                  overlayAutoShowOnConnect
+                    ? "Ativado: mostra o painel sempre que conectar"
+                    : "Desativado (padrão): só aparece se você clicar acima"
+                }}
+              </q-item-label>
+            </q-item-section>
+            <q-item-section side>
+              <q-toggle
+                :model-value="overlayAutoShowOnConnect"
+                dense
+                color="light-green-5"
+                @update:model-value="toggleOverlayAutoShowOnConnect"
+              />
+            </q-item-section>
+          </q-item>
+          <q-separator dark />
           <q-item clickable v-close-popup @click="toggleOverlayNotifications">
             <q-item-section avatar>
               <q-icon
@@ -93,16 +163,6 @@
               <q-item-label caption style="color: #CFE0DC">
                 {{ overlayNotificationsEnabled ? "Alertas e som ativados ao receber msg" : "Alertas e som pausados" }}
               </q-item-label>
-            </q-item-section>
-          </q-item>
-          <q-separator dark />
-          <q-item clickable v-close-popup @click="dismissSupportOverlay">
-            <q-item-section avatar>
-              <q-icon name="visibility_off" color="red-3" />
-            </q-item-section>
-            <q-item-section>
-              <q-item-label>Ocultar Atalho no PC</q-item-label>
-              <q-item-label caption style="color: #CFE0DC">Esconde o atalho (volta ao reconectar)</q-item-label>
             </q-item-section>
           </q-item>
         </q-list>
@@ -216,11 +276,14 @@
     <div class="q-video relative-position" :style="{ height: `${$q.screen.height - 26}px` }">
       <iframe
         v-if="control && (meshConnected !== false || forceShowIframe)"
+        ref="meshIframeRef"
         :key="iframeKey"
         :src="control"
-        allow="clipboard-read; clipboard-write"
+        tabindex="0"
+        allow="clipboard-read; clipboard-write; keyboard-map; fullscreen"
         allowfullscreen
         frameborder="0"
+        @load="onMeshIframeLoad"
       ></iframe>
       <div
         v-else-if="!loadingConn"
@@ -655,6 +718,7 @@ export default {
 
     // Suporte CRD floating overlay & live chat state
     const chatNotifStorageKey = "suporte_crd_chat_notifications";
+    const overlayAutoShowStorageKey = "suporte_crd_overlay_auto_show";
     const readSavedChatNotif = () => {
       try {
         if (typeof window === "undefined") return true;
@@ -664,8 +728,19 @@ export default {
         return true;
       }
     };
+    // Default FALSE: shortcut overlay NEVER pops up on the remote PC when accessing unless the technician explicitly enables it!
+    const readSavedOverlayAutoShow = () => {
+      try {
+        if (typeof window === "undefined") return false;
+        return window.localStorage.getItem(overlayAutoShowStorageKey) === "1";
+      } catch {
+        return false;
+      }
+    };
+    const meshIframeRef = ref(null);
     const overlaySessionId = ref("");
     const overlayActive = ref(false);
+    const overlayAutoShowOnConnect = ref(readSavedOverlayAutoShow());
     const overlayDesktopConnected = ref(false);
     const overlayBusy = ref(false);
     const overlaySending = ref(false);
@@ -827,16 +902,67 @@ export default {
       });
     }
 
+    function focusMeshIframe(notifyChild = true) {
+      try {
+        const frame = meshIframeRef.value;
+        if (!frame) return;
+        frame.focus();
+        if (notifyChild && frame.contentWindow && control.value) {
+          let targetOrigin = "*";
+          try {
+            targetOrigin = new URL(control.value).origin;
+          } catch {
+            targetOrigin = "*";
+          }
+          frame.contentWindow.postMessage({ type: "suporte_crd_focus_desk" }, targetOrigin);
+        }
+      } catch {
+        // ignore cross-origin focus restrictions
+      }
+    }
+
+    function onMeshIframeLoad() {
+      setTimeout(() => {
+        if (!showOverlayChat.value || overlayChatMinimized.value) {
+          focusMeshIframe(true);
+        }
+      }, 400);
+    }
+
+    function toggleOverlayAutoShowOnConnect(nextVal) {
+      const enabled = Boolean(nextVal);
+      overlayAutoShowOnConnect.value = enabled;
+      try {
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem(overlayAutoShowStorageKey, enabled ? "1" : "0");
+        }
+      } catch {
+        // ignore storage errors
+      }
+      if (enabled) {
+        suppressAutoLaunchUntilDisconnect = false;
+        notifySuccess("Atalho Suporte CRD ativado para aparecer automaticamente ao conectar.");
+        if (!overlayActive.value && agentPlat.value === "windows" && control.value) {
+          relaunchSupportOverlay();
+        }
+      } else {
+        suppressAutoLaunchUntilDisconnect = true;
+        notifyWarning("Modo silencioso ativado: o atalho só aparecerá no PC quando você clicar em 'Exibir Atalho no PC Agora'.");
+      }
+    }
+
     function minimizeOverlayChat() {
       showOverlayChat.value = true;
       overlayChatMinimized.value = true;
       overlayNotificationPreview.value = null;
+      nextTick(() => focusMeshIframe(true));
     }
 
     function closeOverlayChatPanel() {
       showOverlayChat.value = false;
       overlayChatMinimized.value = false;
       overlayNotificationPreview.value = null;
+      nextTick(() => focusMeshIframe(true));
     }
 
     function stopOverlayPolling() {
@@ -890,6 +1016,8 @@ export default {
     async function runOverlaySyncTick() {
       if (overlaySyncInFlight) return;
       if (agentPlat.value !== "windows") return;
+      // Do not poll or auto-spawn the overlay when silent mode is active and no session was explicitly opened
+      if (!overlayAutoShowOnConnect.value && !overlayActive.value && !overlaySessionId.value) return;
       if (!control.value && !overlayActive.value && !overlaySessionId.value) return;
       if (meshConnected.value === false && !forceShowIframe.value && !overlayActive.value && !overlaySessionId.value) return;
       overlaySyncInFlight = true;
@@ -899,7 +1027,7 @@ export default {
           overlaySessionId.value,
           overlayLastMsgId,
           {
-            auto_launch: !suppressAutoLaunchUntilDisconnect,
+            auto_launch: overlayAutoShowOnConnect.value && !suppressAutoLaunchUntilDisconnect,
             auto_close: true,
           },
         );
@@ -1023,17 +1151,16 @@ export default {
     async function dismissSupportOverlay() {
       if (!overlaySessionId.value && !overlayActive.value) return;
       overlayBusy.value = true;
-      if (overlayDesktopConnected.value) {
-        suppressAutoLaunchUntilDisconnect = true;
-      }
+      suppressAutoLaunchUntilDisconnect = true;
       try {
         await hideSupportOverlay(String(params.agent_id), overlaySessionId.value);
         overlayActive.value = false;
-        notifySuccess("Atalho Suporte CRD ocultado (voltará instantaneamente ao reconectar).");
+        notifySuccess("Atalho Suporte CRD ocultado na máquina (só reaparecerá se você escolher exibir).");
       } catch {
         notifyError("Falha ao ocultar o atalho Suporte CRD.");
       } finally {
         overlayBusy.value = false;
+        nextTick(() => focusMeshIframe(true));
       }
     }
 
@@ -1171,9 +1298,10 @@ export default {
           : "Verificando NATS e conectando ao Mesh Agent...",
       });
       try {
+        const wantOverlayParam = overlayAutoShowOnConnect.value ? 1 : 0;
         const data = await fetchAgentMeshCentralURLs(
           params.agent_id,
-          forceWake ? { force_wake: 1, overlay: 1 } : { overlay: 1 },
+          forceWake ? { force_wake: 1, overlay: wantOverlayParam } : { overlay: wantOverlayParam },
         );
         if (!data) {
           diagnosticReason.value = "Falha ao consultar o servidor Tactical RMM / MeshCentral.";
@@ -1240,7 +1368,9 @@ export default {
             const recMsg = await sendAgentRecoverMesh(params.agent_id);
             notifySuccess(typeof recMsg === "string" ? recMsg : "Agente reativado via Rede AD! Reconectando...");
             await new Promise((resolve) => setTimeout(resolve, 9000));
-            const retriedAd = await fetchAgentMeshCentralURLs(params.agent_id, { overlay: 1 });
+            const retriedAd = await fetchAgentMeshCentralURLs(params.agent_id, {
+              overlay: overlayAutoShowOnConnect.value ? 1 : 0,
+            });
             if (retriedAd) {
               control.value = retriedAd.control;
               status.value = retriedAd.status;
@@ -1275,7 +1405,9 @@ export default {
           $q.loading.show({ message: "Mesh Agent dessincronizado — executando reparo automático..." });
           try {
             await sendAgentRecoverMesh(params.agent_id);
-            const retried = await fetchAgentMeshCentralURLs(params.agent_id, { overlay: 1 });
+            const retried = await fetchAgentMeshCentralURLs(params.agent_id, {
+              overlay: overlayAutoShowOnConnect.value ? 1 : 0,
+            });
             if (retried) {
               control.value = retried.control;
               status.value = retried.status;
@@ -1499,7 +1631,9 @@ export default {
       iframeKey,
       agentPlat,
       agentHostname,
+      meshIframeRef,
       overlayActive,
+      overlayAutoShowOnConnect,
       overlayDesktopConnected,
       overlayBusy,
       overlaySending,
@@ -1529,6 +1663,9 @@ export default {
       minimizeOverlayChat,
       closeOverlayChatPanel,
       toggleOverlayNotifications,
+      toggleOverlayAutoShowOnConnect,
+      focusMeshIframe,
+      onMeshIframeLoad,
       formatChatTime,
       relaunchSupportOverlay,
       dismissSupportOverlay,

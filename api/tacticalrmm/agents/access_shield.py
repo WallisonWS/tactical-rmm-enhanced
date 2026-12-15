@@ -40,6 +40,7 @@ from agents.utils import (
     get_mesh_pause_map,
     set_agent_mesh_pause_record,
 )
+from agents.xp_agent import is_xp_native_agent
 from core.mesh_utils import get_all_mesh_nodes_live_map
 from core.tasks import sync_mesh_perms_task
 from core.utils import (
@@ -1697,6 +1698,7 @@ class FleetAccessShieldView(APIView):
             else:
                 counts["offline"] += 1
 
+            is_xp = is_xp_native_agent(ag)
             hex_nid = ag.hex_mesh_node_id
             m_info = mesh_nodes.get(hex_nid) if (hex_nid and hex_nid != "error") else None
             mesh_found = m_info is not None
@@ -1712,15 +1714,21 @@ class FleetAccessShieldView(APIView):
             elif p_mode == "temporary":
                 counts["mesh_paused_temp"] += 1
 
-            if st == AGENT_STATUS_ONLINE and not mesh_conn and not is_bank_protected:
+            if st == AGENT_STATUS_ONLINE and not mesh_conn and not is_bank_protected and not is_xp:
                 counts["mesh_disconnected_online"] += 1
-            if st != AGENT_STATUS_ONLINE and mesh_conn:
+            if st != AGENT_STATUS_ONLINE and mesh_conn and not is_xp:
                 counts["mesh_recoverable_overdue"] += 1
-            if st == AGENT_STATUS_ONLINE and (mesh_conn or is_bank_protected):
+            if st == AGENT_STATUS_ONLINE and (mesh_conn or is_bank_protected or is_xp):
                 counts["healthy_both"] += 1
 
             # Determine clear priority & Portuguese issue description
-            if st == AGENT_STATUS_OVERDUE and mesh_conn:
+            if is_xp and st == AGENT_STATUS_ONLINE:
+                severity = "healthy"
+                issue = "Agente Nativo Windows XP (Online com Controle Remoto HTML5 + CMD)"
+            elif is_xp:
+                severity = "warning"
+                issue = "Agente Nativo Windows XP Offline — verificar se o computador está ligado/na rede"
+            elif st == AGENT_STATUS_OVERDUE and mesh_conn:
                 severity = "critical_mesh_up"
                 issue = "Sinal Vermelho (NATS Overdue), mas Mesh está ONLINE — recuperável em 1 clique via Mesh!"
             elif st == AGENT_STATUS_OVERDUE and is_bank_protected:
@@ -1894,7 +1902,9 @@ class FleetAccessShieldView(APIView):
             targets = [
                 a
                 for a in agents
-                if a.plat == AgentPlat.WINDOWS and a.status == AGENT_STATUS_ONLINE
+                if a.plat == AgentPlat.WINDOWS
+                and a.status == AGENT_STATUS_ONLINE
+                and not is_xp_native_agent(a)
             ]
             if not targets:
                 return Response(
@@ -2050,7 +2060,7 @@ class FleetAccessShieldView(APIView):
             mesh_nodes = mesh_live.get("nodes") or {}
             candidates = []
             for ag in agents:
-                if ag.status == AGENT_STATUS_ONLINE:
+                if ag.status == AGENT_STATUS_ONLINE or is_xp_native_agent(ag):
                     continue
                 hex_nid = ag.hex_mesh_node_id
                 m_info = mesh_nodes.get(hex_nid) if (hex_nid and hex_nid != "error") else None
@@ -2162,7 +2172,7 @@ class FleetAccessShieldView(APIView):
 
             if requested_set:
                 for ag in agents:
-                    if ag.plat != AgentPlat.WINDOWS:
+                    if ag.plat != AgentPlat.WINDOWS or is_xp_native_agent(ag):
                         continue
                     key = (ag.hostname or "").strip().upper()
                     if key and key not in seen_h:
@@ -2193,7 +2203,7 @@ class FleetAccessShieldView(APIView):
                         )
             else:
                 for ag in agents:
-                    if ag.plat == AgentPlat.WINDOWS and ag.status != AGENT_STATUS_ONLINE:
+                    if ag.plat == AgentPlat.WINDOWS and ag.status != AGENT_STATUS_ONLINE and not is_xp_native_agent(ag):
                         key = (ag.hostname or "").strip().upper()
                         if key and key not in seen_h:
                             seen_h.add(key)
@@ -2366,7 +2376,9 @@ def run_autonomous_fleet_access_heal() -> str:
         return "no_agents"
 
     # Stage 1: Auto-wake false-overdue / false-offline agents via concurrent NATS ping
-    disconnected_list = [a for a in agents if a.status != AGENT_STATUS_ONLINE]
+    disconnected_list = [
+        a for a in agents if a.status != AGENT_STATUS_ONLINE and not is_xp_native_agent(a)
+    ]
     woken_nats = 0
     if disconnected_list:
         async def _ping_disconnected(ag_list: list[Agent]) -> list[Agent]:
@@ -2409,7 +2421,7 @@ def run_autonomous_fleet_access_heal() -> str:
     # Stage 2 + 4: Auto-shield unshielded online Windows agents AND repair online agents with disconnected Mesh
     shield_targets: list[Agent] = []
     for ag in agents:
-        if ag.plat != AgentPlat.WINDOWS or ag.status != AGENT_STATUS_ONLINE:
+        if ag.plat != AgentPlat.WINDOWS or ag.status != AGENT_STATUS_ONLINE or is_xp_native_agent(ag):
             continue
         is_bank_protected = ag.agent_id in pause_map
         hex_nid = ag.hex_mesh_node_id
@@ -2491,7 +2503,7 @@ def run_autonomous_fleet_access_heal() -> str:
     if uri and mesh_reachable:
         mesh_candidates: list[Agent] = []
         for ag in agents:
-            if ag.status == AGENT_STATUS_ONLINE:
+            if ag.status == AGENT_STATUS_ONLINE or is_xp_native_agent(ag):
                 continue
             hex_nid = ag.hex_mesh_node_id
             m_info = mesh_nodes.get(hex_nid) if (hex_nid and hex_nid != "error") else None
@@ -2535,6 +2547,7 @@ def run_autonomous_fleet_access_heal() -> str:
                 a for a in agents
                 if a.plat == AgentPlat.WINDOWS
                 and a.status != AGENT_STATUS_ONLINE
+                and not is_xp_native_agent(a)
                 and a.agent_id not in mesh_resurrected_ids
             ]
             offline_win.sort(key=lambda x: (0 if x.status == AGENT_STATUS_OVERDUE else 1, (x.hostname or "").lower()))
@@ -2647,39 +2660,73 @@ def run_autonomous_fleet_access_heal() -> str:
                         stale.delete()
                         deduped += 1
 
-    # Stage 7: 100% Autonomous AD Auto-Enrollment (discovers active enabled AD computers missing from
+    # Stage 7: Live AD Folder/OU Move Sync (ALL AD computers, every 5 min, zero clicks!)
+    # + 100% Autonomous AD Auto-Enrollment (discovers active enabled AD computers missing from
     # Tactical RMM — including CN=Computers & 'Sem GPO' OUs — and installs the agent automatically with
     # Watchdog HA v3, ZERO duplicates, and ZERO deletions!)
     ad_enrolled = 0
     ad_missing_active = 0
-    if (
-        ap_cfg.get("enabled")
-        and ap_cfg.get("username")
-        and ap_cfg.get("password")
-        and not cache.get("ha_heal:ad_enroll_tick")
-    ):
-        probe_enroll = _pick_system_domain_probe(str(ap_cfg.get("probe_agent_id") or ""))
-        if probe_enroll:
+    ad_ou_synced = 0
+    ad_ou_moved = 0
+    if not cache.get("ha_heal:ad_enroll_tick"):
+        probe_ad = _pick_system_domain_probe(str(ap_cfg.get("probe_agent_id") or ""))
+        if probe_ad:
             cache.set("ha_heal:ad_enroll_tick", 1, timeout=240)
+            ad_data_live: dict[str, Any] | None = None
             with suppress(Exception):
-                ad_enrolled, ad_missing_active = _run_autonomous_ad_auto_enroll(
-                    probe_enroll,
-                    username=str(ap_cfg["username"]),
-                    password=str(ap_cfg["password"]),
-                    existing_agents=agents,
-                    max_per_batch=15,
-                )
+                ad_data_live = _fetch_ad_directory_via_probe(probe_ad)
+            if isinstance(ad_data_live, dict) and ad_data_live.get("ok"):
+                ad_comps_live = ad_data_live.get("computers") or []
+                if isinstance(ad_comps_live, dict):
+                    ad_comps_live = [ad_comps_live]
+                with suppress(Exception):
+                    ad_ou_synced, ad_ou_moved = _sync_clean_ad_descriptions(
+                        agents,
+                        ad_comps=ad_comps_live,
+                        domain_dns=str(ad_data_live.get("domain") or ""),
+                        return_breakdown=True,
+                    )
+                if ap_cfg.get("enabled") and ap_cfg.get("username") and ap_cfg.get("password"):
+                    with suppress(Exception):
+                        ad_enrolled, ad_missing_active = _run_autonomous_ad_auto_enroll(
+                            probe_ad,
+                            username=str(ap_cfg["username"]),
+                            password=str(ap_cfg["password"]),
+                            existing_agents=agents,
+                            max_per_batch=15,
+                            preloaded_ad_data=ad_data_live,
+                        )
 
     summary = (
         f"nats_woken={woken_nats} shielded_online={shielded_online} "
         f"resurrected_mesh={resurrected_mesh} recovered_ad={recovered_ad} "
-        f"ad_enrolled={ad_enrolled}/{ad_missing_active} deduped={deduped}"
+        f"ad_enrolled={ad_enrolled}/{ad_missing_active} "
+        f"ad_ou_sync={ad_ou_synced}(moved={ad_ou_moved}) deduped={deduped}"
     )
     reg_after = _read_shield_registry()
     reg_after["last_run"] = djangotime.now().isoformat()
     reg_after["last_summary"] = summary
     _write_shield_registry(reg_after)
     return summary
+
+
+def _fetch_ad_directory_via_probe(probe: Agent, timeout: int = 60) -> dict[str, Any] | None:
+    """Queries live Active Directory computers & Distinguished Names via an online domain probe."""
+    from agents.views_enhanced import _build_ad_audit_ps_script, _run_probe_powershell
+
+    ok_ad, raw_ad = _run_probe_powershell(probe, _build_ad_audit_ps_script(), timeout=timeout)
+    if not ok_ad or not raw_ad:
+        return None
+    raw_str = str(raw_ad).strip()
+    s_idx = raw_str.find("{")
+    e_idx = raw_str.rfind("}")
+    if s_idx == -1 or e_idx <= s_idx:
+        return None
+    try:
+        ad_data = json.loads(raw_str[s_idx : e_idx + 1])
+    except Exception:
+        return None
+    return ad_data if isinstance(ad_data, dict) and ad_data.get("ok") else None
 
 
 def _run_autonomous_ad_auto_enroll(
@@ -2690,6 +2737,7 @@ def _run_autonomous_ad_auto_enroll(
     existing_agents: list[Agent],
     max_per_batch: int = 12,
     active_days: int = 90,
+    preloaded_ad_data: dict[str, Any] | None = None,
 ) -> tuple[int, int]:
     """
     Queries Active Directory via `probe` (Domain Controller / domain probe), finds all enabled AD computers
@@ -2705,45 +2753,29 @@ def _run_autonomous_ad_auto_enroll(
     from accounts.models import User
     from agents.utils import get_agent_url
     from agents.views_enhanced import (
-        _build_ad_audit_ps_script,
         _flatten_wmi_section,
         _run_probe_powershell,
     )
     from core.utils import token_is_valid
     from tacticalrmm.constants import GoArch
 
-    # 1. Query AD computers via LDAP on the online domain probe
-    ok_ad, raw_ad = _run_probe_powershell(
-        probe,
-        _build_ad_audit_ps_script(),
-        timeout=60,
-    )
-    if not ok_ad or not raw_ad:
-        return 0, 0
-
-    raw_str = str(raw_ad).strip()
-    s_idx = raw_str.find("{")
-    e_idx = raw_str.rfind("}")
-    if s_idx == -1 or e_idx <= s_idx:
-        return 0, 0
-    try:
-        ad_data = json.loads(raw_str[s_idx : e_idx + 1])
-    except Exception:
-        return 0, 0
-    if not ad_data.get("ok"):
+    # 1. Use preloaded live AD directory data when available (avoids duplicate LDAP query per tick)
+    ad_data = preloaded_ad_data if isinstance(preloaded_ad_data, dict) else _fetch_ad_directory_via_probe(probe)
+    if not ad_data or not ad_data.get("ok"):
         return 0, 0
 
     ad_comps = ad_data.get("computers") or []
     if isinstance(ad_comps, dict):
         ad_comps = [ad_comps]
 
-    # 1b. Self-heal corrupted '\ufffd' (mojibake) & populate blank AD OU descriptions using clean live UTF-8 AD data
-    with suppress(Exception):
-        _sync_clean_ad_descriptions(
-            existing_agents,
-            ad_comps=ad_comps,
-            domain_dns=str(ad_data.get("domain") or ""),
-        )
+    # 1b. Self-heal corrupted '\ufffd', fill blanks & sync AD OU/folder moves when called standalone
+    if preloaded_ad_data is None:
+        with suppress(Exception):
+            _sync_clean_ad_descriptions(
+                existing_agents,
+                ad_comps=ad_comps,
+                domain_dns=str(ad_data.get("domain") or ""),
+            )
 
     # 2. Build exhaustive lookup of ALL existing Tactical RMM agents (zero duplicates!)
     existing_keys: set[str] = set()
@@ -3224,17 +3256,41 @@ def _repair_mojibake_text(text: str) -> str:
     return out
 
 
+def _extract_ad_folder_label(desc_or_dn: str) -> str:
+    """Formats an AD Distinguished Name or 'AD [domain | DN]' string into a compact readable path for audit logs."""
+    raw = str(desc_or_dn or "").strip()
+    if not raw:
+        return "(sem pasta)"
+    m = re.match(r"^\s*AD\s*[\[(]\s*([^|\])]+)\|\s*([^\])]+)[\])]\s*$", raw, re.IGNORECASE)
+    dn = m.group(2).strip() if m else raw
+    parts: list[str] = []
+    for seg in dn.split(","):
+        sm = re.match(r"^(?:OU|CN)=(.+)$", seg.strip(), re.IGNORECASE)
+        if sm:
+            parts.append(sm.group(1).strip())
+    if parts:
+        return " > ".join(reversed(parts))
+    return dn
+
+
 def _sync_clean_ad_descriptions(
     agents: list[Agent],
     *,
     ad_comps: list[dict[str, Any]],
     domain_dns: str = "",
-) -> int:
+    return_breakdown: bool = False,
+) -> int | tuple[int, int]:
     """
-    Repairs corrupted '\ufffd' characters in Agent.description and fills blank descriptions on
-    AD-joined computers using authoritative UTF-8 Distinguished Names straight from Active Directory.
-    Never overwrites healthy manual descriptions and never deletes anything.
+    Authoritative live Active Directory folder/OU synchronizer for ALL AD-joined computers:
+      1. Whenever ANY computer is moved between folders/OUs in Active Directory (e.g. CN=Computers -> OU=TI
+         or OU=Agendamento -> OU=Recepção), automatically updates Agent.description to match its live
+         AD Distinguished Name AND records the folder move in AuditLog for full traceability.
+      2. Fills blank descriptions on AD-joined computers with their live AD OU path.
+      3. Repairs any corrupted '\ufffd' UTF-8 characters.
+      4. Preserves healthy manual non-AD descriptions and NEVER deletes or duplicates any agent.
     """
+    from agents.views_enhanced import _flatten_wmi_section
+
     ad_by_host: dict[str, dict[str, Any]] = {}
     for item in ad_comps:
         if not isinstance(item, dict):
@@ -3249,18 +3305,35 @@ def _sync_clean_ad_descriptions(
             ad_by_host[dns_h.split(".")[0]] = item
 
     updated = 0
+    moved = 0
+    ad_prefix_re = re.compile(r"^\s*AD\s*[\[(]", re.IGNORECASE)
+
     for ag in agents:
         cur_desc = str(ag.description or "")
         has_mojibake = "\ufffd" in cur_desc
         is_blank = not cur_desc.strip()
-        if not has_mojibake and not is_blank:
-            continue
+        is_ad_managed = bool(ad_prefix_re.match(cur_desc))
 
+        # Match against AD by hostname OR WMI computer name/FQDN
+        ad_item = None
+        cand_keys: list[str] = []
         h_up = (ag.hostname or "").strip().upper()
-        ad_item = ad_by_host.get(h_up) or ad_by_host.get(h_up.split(".")[0])
-        new_desc = ""
+        if h_up:
+            cand_keys.append(h_up)
+            cand_keys.append(h_up.split(".")[0])
+        comp_sys = _flatten_wmi_section((getattr(ag, "wmi_detail", None) or {}).get("comp_sys"))
+        for field in ("Name", "DNSHostName", "Caption"):
+            val = str(comp_sys.get(field) or "").strip().upper()
+            if val:
+                cand_keys.append(val)
+                cand_keys.append(val.split(".")[0])
+        for ck in cand_keys:
+            if ck in ad_by_host:
+                ad_item = ad_by_host[ck]
+                break
 
-        if ad_item and (has_mojibake and cur_desc.lstrip().upper().startswith("AD ") or is_blank):
+        new_desc = ""
+        if ad_item and (is_ad_managed or is_blank or has_mojibake):
             dn = str(ad_item.get("distinguished_name") or "").strip()
             dom = domain_dns.strip()
             if not dom and ad_item.get("dns_hostname") and "." in str(ad_item["dns_hostname"]):
@@ -3275,8 +3348,33 @@ def _sync_clean_ad_descriptions(
             new_desc = _repair_mojibake_text(cur_desc)
 
         if new_desc and new_desc != cur_desc:
+            repaired_old = _repair_mojibake_text(cur_desc)
+            is_real_ou_move = is_ad_managed and (repaired_old.lower() != new_desc.lower())
             ag.description = new_desc[:255]
             with suppress(Exception):
                 ag.save(update_fields=["description"])
                 updated += 1
+                if is_real_ou_move:
+                    moved += 1
+                    old_lbl = _extract_ad_folder_label(repaired_old)
+                    new_lbl = _extract_ad_folder_label(new_desc)
+                    with suppress(Exception):
+                        AuditLog.objects.create(
+                            username="autopilot",
+                            agent=ag.hostname,
+                            agent_id=ag.agent_id,
+                            object_type="agent",
+                            action=AuditActionType.MODIFY,
+                            message=f"Pasta/OU no AD atualizada em {ag.hostname}: {old_lbl} → {new_lbl}",
+                            debug_info={
+                                "ad_ou_move": True,
+                                "old_description": cur_desc,
+                                "new_description": new_desc,
+                                "old_folder": old_lbl,
+                                "new_folder": new_lbl,
+                            },
+                        )
+
+    if return_breakdown:
+        return updated, moved
     return updated

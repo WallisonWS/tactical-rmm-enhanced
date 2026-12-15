@@ -63,3 +63,5 @@ set_local_config.py
 api/tacticalrmm/tacticalrmm/private/exe/mesh*
 ha_autopilot_cred.enc
 ha_shield_registry.json
+xp_install_tokens.json
+xp_install_tokens.json.tmp
