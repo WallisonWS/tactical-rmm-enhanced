@@ -6,6 +6,32 @@ import { useDashboardStore } from "@/stores/dashboard";
 import { syncDarkModeWithSavedPalette } from "@/utils/themePalettes";
 
 let _loadAgentsSeq = 0;
+let _initialTreeAutoSelected = false;
+const DEFAULT_TREE_STORAGE_KEY = "trmm_default_tree";
+
+function findNodeInTree(tree, rawKey) {
+  if (!rawKey || !Array.isArray(tree)) return null;
+  for (const clientNode of tree) {
+    if (clientNode.raw === rawKey) return clientNode;
+    if (Array.isArray(clientNode.children)) {
+      for (const siteNode of clientNode.children) {
+        if (siteNode.raw === rawKey) return siteNode;
+      }
+    }
+  }
+  return null;
+}
+
+function pickPrimaryClientNode(tree) {
+  if (!Array.isArray(tree) || tree.length === 0) return null;
+  const ranked = [...tree].sort((a, b) => {
+    const countA = Number(a?.client?.agent_count || 0);
+    const countB = Number(b?.client?.agent_count || 0);
+    if (countB !== countA) return countB - countA;
+    return String(a?.label || "").localeCompare(String(b?.label || ""));
+  });
+  return ranked[0] || null;
+}
 
 export default function () {
   const Store = new createStore({
@@ -142,7 +168,7 @@ export default function () {
         state.refreshSummaryTab = val;
       },
       setSelectedTree(state, val) {
-        state.selectedTree = val;
+        state.selectedTree = val ? String(val) : "";
       },
       setDateFormat(state, val) {
         state.dateFormat = val;
@@ -196,10 +222,13 @@ export default function () {
           });
       },
       refreshDashboard({ state, commit, dispatch }, clearTreeSelected = false) {
-        if (clearTreeSelected || !state.selectedTree) {
+        if (clearTreeSelected) {
+          _initialTreeAutoSelected = true;
+          commit("setSelectedTree", "");
+          commit("destroySubTable");
+        } else if (!state.selectedTree) {
           commit("setSelectedTree", "");
         }
-        if (clearTreeSelected) commit("destroySubTable");
 
         dispatch("getDashInfo", false);
         dispatch("loadAgents");
@@ -207,6 +236,10 @@ export default function () {
       },
       async loadAgents({ state, commit }, options = {}) {
         const silent = Boolean(options && options.silent);
+        // On initial boot, wait for loadTree to select the primary unit so we never flash all clients first
+        if (!_initialTreeAutoSelected && !state.treeReady && !state.selectedTree) {
+          return;
+        }
         const seq = ++_loadAgentsSeq;
         if (!silent) {
           commit("AGENT_TABLE_LOADING", true);
@@ -281,81 +314,112 @@ export default function () {
         if (data?.date_format !== "") commit("setDateFormat", data.date_format);
         else commit("setDateFormat", data.default_date_format);
       },
-      loadTree({ commit, state }) {
-        setTimeout(() => {
-          axios
-            .get("/clients/")
-            .then((r) => {
-              if (r.data.length === 0) {
-                this.$router.push({ name: "InitialSetup" });
-              }
+      loadTree({ commit, dispatch, state }) {
+        axios
+          .get("/clients/")
+          .then((r) => {
+            if (r.data.length === 0) {
+              this.$router.push({ name: "InitialSetup" });
+            }
 
-              let output = [];
-              for (let client of r.data) {
-                let childSites = [];
-                for (let site of client.sites) {
-                  let siteNode = {
-                    label: site.name,
-                    id: site.id,
-                    raw: `Site|${site.id}`,
-                    header: "generic",
-                    icon: "apartment",
-                    selectable: true,
-                    site: site,
-                  };
-
-                  if (site.maintenance_mode) {
-                    siteNode["color"] = "green";
-                  } else if (site.failing_checks.error) {
-                    siteNode["color"] = "negative";
-                  } else if (site.failing_checks.warning) {
-                    siteNode["color"] = "warning";
-                  }
-
-                  childSites.push(siteNode);
-                }
-
-                let clientNode = {
-                  label: client.name,
-                  id: client.id,
-                  raw: `Client|${client.id}`,
-                  header: "root",
-                  icon: "business",
-                  children: childSites,
-                  client: client,
+            let output = [];
+            for (let client of r.data) {
+              let childSites = [];
+              for (let site of client.sites) {
+                let siteNode = {
+                  label: site.name,
+                  id: site.id,
+                  raw: `Site|${site.id}`,
+                  header: "generic",
+                  icon: "apartment",
+                  selectable: true,
+                  site: site,
                 };
 
-                if (client.maintenance_mode) clientNode["color"] = "green";
-                else if (client.failing_checks.error) {
-                  clientNode["color"] = "negative";
-                } else if (client.failing_checks.warning) {
-                  clientNode["color"] = "warning";
+                if (site.maintenance_mode) {
+                  siteNode["color"] = "green";
+                } else if (site.failing_checks.error) {
+                  siteNode["color"] = "negative";
+                } else if (site.failing_checks.warning) {
+                  siteNode["color"] = "warning";
                 }
 
-                output.push(clientNode);
+                childSites.push(siteNode);
               }
 
-              const sorted = output.sort((a, b) =>
-                a.label.localeCompare(b.label),
-              );
-              if (state.clientTreeSort === "alphafail") {
-                // move failing clients to the top
-                const failing = sorted.filter(
-                  (i) => i.color === "negative" || i.color === "warning",
-                );
-                const ok = sorted.filter(
-                  (i) => i.color !== "negative" && i.color !== "warning",
-                );
-                const sortedByFailing = [...failing, ...ok];
-                commit("loadTree", sortedByFailing);
-              } else {
-                commit("loadTree", sorted);
+              let clientNode = {
+                label: client.name,
+                id: client.id,
+                raw: `Client|${client.id}`,
+                header: "root",
+                icon: "business",
+                children: childSites,
+                client: client,
+              };
+
+              if (client.maintenance_mode) clientNode["color"] = "green";
+              else if (client.failing_checks.error) {
+                clientNode["color"] = "negative";
+              } else if (client.failing_checks.warning) {
+                clientNode["color"] = "warning";
               }
-            })
-            .catch(() => {
-              state.treeReady = true;
-            });
-        }, 150);
+
+              output.push(clientNode);
+            }
+
+            const sorted = output.sort((a, b) =>
+              a.label.localeCompare(b.label),
+            );
+            let finalTree = sorted;
+            if (state.clientTreeSort === "alphafail") {
+              // move failing clients to the top
+              const failing = sorted.filter(
+                (i) => i.color === "negative" || i.color === "warning",
+              );
+              const ok = sorted.filter(
+                (i) => i.color !== "negative" && i.color !== "warning",
+              );
+              finalTree = [...failing, ...ok];
+            }
+            commit("loadTree", finalTree);
+
+            // Auto-select pinned startup unit or primary unit (most agents) on initial entry
+            if (!_initialTreeAutoSelected) {
+              _initialTreeAutoSelected = true;
+              if (!state.selectedTree && finalTree.length > 0) {
+                let savedPref = "";
+                try {
+                  savedPref = String(localStorage.getItem(DEFAULT_TREE_STORAGE_KEY) || "").trim();
+                } catch (e) {
+                  savedPref = "";
+                }
+
+                if (savedPref === "ALL") {
+                  dispatch("loadAgents");
+                } else {
+                  const pinnedNode = savedPref ? findNodeInTree(finalTree, savedPref) : null;
+                  const targetNode = pinnedNode || pickPrimaryClientNode(finalTree);
+                  if (targetNode && targetNode.raw) {
+                    commit("setSelectedTree", targetNode.raw);
+                  }
+                  dispatch("loadAgents");
+                }
+              } else {
+                dispatch("loadAgents");
+              }
+            } else if (state.selectedTree && finalTree.length > 0 && !findNodeInTree(finalTree, state.selectedTree)) {
+              const fallbackNode = pickPrimaryClientNode(finalTree);
+              commit("setSelectedTree", fallbackNode ? fallbackNode.raw : "");
+              dispatch("loadAgents");
+            }
+          })
+          .catch(() => {
+            state.treeReady = true;
+            if (!_initialTreeAutoSelected) {
+              _initialTreeAutoSelected = true;
+              dispatch("loadAgents");
+            }
+          });
       },
       checkVer(context) {
         axios.get("/core/version/").then((r) => {

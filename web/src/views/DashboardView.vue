@@ -32,6 +32,16 @@
                 <q-icon name="fas fa-home" />
               </q-item-section>
               <q-item-section>{{ t("nav.allClients") }}</q-item-section>
+              <q-menu context-menu>
+                <q-list dense style="min-width: 210px">
+                  <q-item clickable v-close-popup @click="setDefaultStartupTree('ALL', t('nav.allClients'))">
+                    <q-item-section side>
+                      <q-icon name="push_pin" color="primary" />
+                    </q-item-section>
+                    <q-item-section>Definir como tela inicial</q-item-section>
+                  </q-item>
+                </q-list>
+              </q-menu>
             </q-item>
             <q-tree
               ref="tree"
@@ -79,6 +89,17 @@
 
                   <q-menu context-menu>
                     <q-list dense style="min-width: 200px">
+                      <q-item
+                        clickable
+                        v-close-popup
+                        @click="setDefaultStartupTree(props.node.raw, props.node.label)"
+                      >
+                        <q-item-section side>
+                          <q-icon name="push_pin" color="primary" />
+                        </q-item-section>
+                        <q-item-section>Definir como tela inicial</q-item-section>
+                      </q-item>
+                      <q-separator />
                       <q-item
                         clickable
                         v-close-popup
@@ -1433,6 +1454,21 @@ export default {
     clearTreeSelected() {
       if (this.clearSearchWhenSwitching) this.clearFilter();
       this.$store.dispatch("refreshDashboard", true);
+    },
+    setDefaultStartupTree(rawKey, label) {
+      try {
+        localStorage.setItem("trmm_default_tree", String(rawKey || ""));
+      } catch (e) {
+        // ignore storage errors
+      }
+      if (rawKey === "ALL") {
+        this.clearTreeSelected();
+      } else if (rawKey) {
+        this.$store.commit("setSelectedTree", rawKey);
+        this.$store.commit("destroySubTable");
+        this.$store.dispatch("refreshDashboard");
+      }
+      this.notifySuccess(`Tela inicial definida para: ${label}`);
     },
     showPolicyAdd(node) {
       this.$q
