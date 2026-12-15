@@ -423,15 +423,15 @@
             </div>
           </q-td>
           <q-td v-if="props.colsMap.description" key="description" :props="props" class="trmm-col-desc">
-            <div class="trmm-desc-cell ellipsis">
+            <div class="trmm-desc-cell">
               <span
                 v-if="formatDescription(props.row).isAd"
                 class="trmm-ad-ou-pill"
               >
                 AD
               </span>
-              <span>{{ formatDescription(props.row).text }}</span>
-              <q-tooltip v-if="props.row.description" max-width="440px">
+              <span class="trmm-desc-text ellipsis">{{ formatDescription(props.row).text }}</span>
+              <q-tooltip v-if="props.row.description" max-width="480px">
                 {{ props.row.description }}
               </q-tooltip>
             </div>
@@ -642,33 +642,51 @@ export default {
     formatDescription(row) {
       const raw = String(row?.description || "").trim();
       if (!raw) return { isAd: false, text: "" };
-      // Compact raw LDAP AD paths like "AD (domain | OU=Computadores,OU=Agendamento,OU=Unit,DC=...)" -> "Agendamento"
-      const adMatch = raw.match(/^AD\s*\(([^|)]+)\|\s*(.+)\)\s*$/i);
+      // Compact raw LDAP AD paths like "AD [domain | OU=Computadores,OU=Agendamento,OU=Unit,DC=...]"
+      const adMatch = raw.match(/^AD\s*[\[(]\s*([^|\])]+)\|\s*([^\])]+)[\])]\s*$/i);
       if (adMatch) {
-        const dn = adMatch[2];
+        const domain = adMatch[1].trim();
+        const dn = adMatch[2].trim();
         const clientLow = String(row?.client_name || "").trim().toLowerCase();
         const siteLow = String(row?.site_name || "").trim().toLowerCase();
-        const ous = [];
+        const genericSet = new Set([
+          "computadores",
+          "computador",
+          "computers",
+          "computer",
+          "workstations",
+          "workstation",
+          "estacoes",
+          "estações",
+          "estacao",
+          "estação",
+        ]);
+        const parts = [];
+        const seenNorm = new Set();
         for (const seg of dn.split(",")) {
-          const m = seg.trim().match(/^OU=(.+)$/i);
+          const m = seg.trim().match(/^(?:OU|CN)=(.+)$/i);
           if (!m) continue;
-          const val = m[1].trim();
+          let val = m[1].trim();
           const low = val.toLowerCase();
-          if (
-            !val ||
-            low === "computadores" ||
-            low === "computers" ||
-            low === "workstations" ||
-            low === "estações" ||
-            low === "estacoes" ||
-            low === clientLow ||
-            low === siteLow
-          ) {
+          if (!val || genericSet.has(low) || low === clientLow || low === siteLow) {
             continue;
           }
-          ous.push(val);
+          // Strip redundant prefix like "Computadores Faturamento" -> "Faturamento"
+          const stripped = val.replace(/^computador(?:es)?\s+/i, "").trim();
+          if (stripped && !genericSet.has(stripped.toLowerCase())) {
+            val = stripped;
+          }
+          const normKey = val
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .toLowerCase();
+          if (seenNorm.has(normKey)) continue;
+          seenNorm.add(normKey);
+          parts.push(val);
         }
-        const label = ous.length > 0 ? ous.slice(0, 2).join(" / ") : adMatch[1].trim();
+        // Reverse LDAP order (leaf -> parent) to readable hierarchy (Sector / Sub-sector)
+        const ordered = parts.reverse();
+        const label = ordered.length > 0 ? ordered.join(" › ") : domain;
         return { isAd: true, text: label };
       }
       return { isAd: false, text: raw };
@@ -938,14 +956,20 @@ export default {
 }
 
 .trmm-agent-table .trmm-col-desc {
-  max-width: 220px;
+  max-width: 310px;
 }
 
 .trmm-agent-table .trmm-desc-cell {
-  max-width: 210px;
+  max-width: 300px;
   display: flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+}
+
+.trmm-agent-table .trmm-desc-text {
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .trmm-agent-table .trmm-ad-ou-pill {
