@@ -792,7 +792,7 @@ def clear_agent_mesh_pause_record(agent_id: str) -> None:
 WINDOWS_MESH_BANKING_PAUSE_CMD = (
     "Set-Service -Name 'tacticalrmm' -StartupType Automatic -ErrorAction SilentlyContinue; "
     "Start-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue; "
-    "New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null; "
+    "if (-not (Test-Path 'HKLM:\\SOFTWARE\\TacticalRMM')) { New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null }; "
     "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Name 'MeshPauseMode' -Value 'temporary' -Force -ErrorAction SilentlyContinue; "
     "sc.exe config 'Mesh Agent' start= demand 2>&1 | Out-Null; "
     "sc.exe stop 'Mesh Agent' 2>&1 | Out-Null; "
@@ -808,7 +808,7 @@ WINDOWS_MESH_BANKING_PAUSE_CMD = (
 WINDOWS_MESH_PERMANENT_PAUSE_CMD = (
     "Set-Service -Name 'tacticalrmm' -StartupType Automatic -ErrorAction SilentlyContinue; "
     "Start-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue; "
-    "New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null; "
+    "if (-not (Test-Path 'HKLM:\\SOFTWARE\\TacticalRMM')) { New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null }; "
     "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Name 'MeshPauseMode' -Value 'permanent' -Force -ErrorAction SilentlyContinue; "
     "sc.exe failure 'Mesh Agent' reset= 0 actions= '' 2>&1 | Out-Null; "
     "sc.exe config 'Mesh Agent' start= disabled 2>&1 | Out-Null; "
@@ -825,7 +825,7 @@ WINDOWS_MESH_PERMANENT_PAUSE_CMD = (
 WINDOWS_MESH_RESUME_CMD = (
     "Set-Service -Name 'tacticalrmm' -StartupType Automatic -ErrorAction SilentlyContinue; "
     "Start-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue; "
-    "New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null; "
+    "if (-not (Test-Path 'HKLM:\\SOFTWARE\\TacticalRMM')) { New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null }; "
     "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Name 'MeshPauseMode' -Value 'active' -Force -ErrorAction SilentlyContinue; "
     "sc.exe failure 'Mesh Agent' reset= 86400 actions= restart/5000/restart/10000/restart/30000 2>&1 | Out-Null; "
     "sc.exe config 'Mesh Agent' start= auto 2>&1 | Out-Null; "

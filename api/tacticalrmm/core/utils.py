@@ -236,6 +236,81 @@ async def send_command_with_mesh(
                 }
             )
         )
+        # Wait briefly for MeshCentral to acknowledge/route runcommands before closing WS
+        deadline = asyncio.get_running_loop().time() + 2.0
+        while True:
+            rem = deadline - asyncio.get_running_loop().time()
+            if rem <= 0:
+                break
+            try:
+                raw_msg = await asyncio.wait_for(ws.recv(), timeout=min(rem, 0.8))
+                if isinstance(raw_msg, str):
+                    try:
+                        parsed = json.loads(raw_msg)
+                        if parsed.get("responseid") == "trmm" or parsed.get("action") == "runcommands":
+                            break
+                    except Exception:
+                        pass
+            except asyncio.TimeoutError:
+                break
+            except Exception:
+                break
+
+
+async def send_commands_batch_with_mesh(
+    items: list[tuple[str, str, int, int]],
+    uri: str,
+) -> dict[str, str]:
+    """
+    Dispatches per-node MeshCentral `runcommands` over a SINGLE WebSocket session
+    and waits for MeshCentral to flush/route every frame before closing.
+    Each item is `(mesh_node_id, cmd, shell, run_as_user)`.
+    Returns `{mesh_node_id: "ok" | "error: ..."}`.
+    """
+    outcomes: dict[str, str] = {}
+    if not items or not uri:
+        return outcomes
+
+    async with websockets.connect(
+        uri, max_size=TRMM_WS_MAX_SIZE, open_timeout=15, ping_interval=20
+    ) as ws:
+        sent_count = 0
+        for idx, (mesh_node_id, cmd, shell, run_as_user) in enumerate(items):
+            try:
+                node_id = _b64_to_hex(mesh_node_id)
+                await ws.send(
+                    json.dumps(
+                        {
+                            "action": "runcommands",
+                            "cmds": cmd,
+                            "nodeids": [f"node//{node_id}"],
+                            "runAsUser": run_as_user,
+                            "type": shell,
+                            "responseid": f"trmm_ha_{idx}",
+                        }
+                    )
+                )
+                outcomes[mesh_node_id] = "ok"
+                sent_count += 1
+                if sent_count % 10 == 0:
+                    await asyncio.sleep(0.1)
+            except Exception as exc:
+                outcomes[mesh_node_id] = f"error: {exc}"
+
+        # Allow MeshCentral time to finish routing all queued runcommands frames
+        if sent_count > 0:
+            drain_deadline = asyncio.get_running_loop().time() + min(4.0, 1.2 + sent_count * 0.04)
+            while True:
+                rem = drain_deadline - asyncio.get_running_loop().time()
+                if rem <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(ws.recv(), timeout=min(rem, 0.5))
+                except asyncio.TimeoutError:
+                    break
+                except Exception:
+                    break
+    return outcomes
 
 
 async def wake_on_lan(*, uri: str, mesh_node_id: str) -> None:

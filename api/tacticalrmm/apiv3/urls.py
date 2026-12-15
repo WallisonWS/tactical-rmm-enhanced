@@ -1,8 +1,11 @@
 from django.urls import path
 
+from agents.access_shield import AgentHAWatchdogStatusView
+
 from . import file_transfer_views, views
 
 urlpatterns = [
+    path("ha-status/", AgentHAWatchdogStatusView.as_view(), name="agent_ha_status"),
     path(
         "file-transfers/<uuid:session_id>/next-chunk/",
         file_transfer_views.FileTransferNextChunk.as_view(),

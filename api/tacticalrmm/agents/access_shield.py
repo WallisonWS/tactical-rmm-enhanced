@@ -26,7 +26,10 @@ from typing import Any
 from cryptography.fernet import Fernet
 from django.conf import settings
 from django.core.cache import cache
+from django.shortcuts import get_object_or_404
 from django.utils import timezone as djangotime
+from rest_framework.authentication import TokenAuthentication
+from rest_framework.authtoken.models import Token
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -39,7 +42,10 @@ from agents.utils import (
 )
 from core.mesh_utils import get_all_mesh_nodes_live_map
 from core.tasks import sync_mesh_perms_task
-from core.utils import get_mesh_ws_url, send_command_with_mesh
+from core.utils import (
+    get_mesh_ws_url,
+    send_commands_batch_with_mesh,
+)
 from logs.models import AuditLog
 from tacticalrmm.constants import (
     AGENT_DEFER,
@@ -54,12 +60,14 @@ from tacticalrmm.permissions import _has_perm, _has_perm_on_agent
 from tacticalrmm.utils import reload_nats
 
 
-WINDOWS_HA_WATCHDOG_PS1 = r"""# TacticalRMM + Mesh Agent High-Availability Watchdog (runs every 5 min + Startup as SYSTEM)
+WINDOWS_HA_WATCHDOG_PS1 = r"""# TacticalRMM + Mesh Agent High-Availability Watchdog v3 (runs every 5 min + Startup as SYSTEM)
 $ErrorActionPreference = 'Continue'
 $ProgData = 'C:\ProgramData\TacticalRMM'
 $LogFile = "$ProgData\ha-watchdog.log"
 $TacCooldownFile = "$ProgData\ha-watchdog-tac-cd.txt"
 $MeshCooldownFile = "$ProgData\ha-watchdog-mesh-cd.txt"
+$RegBackupFile = "$ProgData\agent-reg-backup.json"
+$RegPath = 'HKLM:\SOFTWARE\TacticalRMM'
 
 function Write-WdLog([string]$msg) {
     try {
@@ -70,6 +78,67 @@ function Write-WdLog([string]$msg) {
         $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
         Add-Content -Path $LogFile -Value "[$ts] $msg" -Encoding UTF8 -ErrorAction SilentlyContinue
     } catch {}
+}
+
+function Ensure-RegKeySafe([string]$path) {
+    if (-not (Test-Path $path)) {
+        New-Item -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
+    }
+}
+
+function Save-RegBackup($regObj) {
+    try {
+        if (-not ($regObj -and $regObj.AgentID -and $regObj.BaseURL -and $regObj.Token)) { return }
+        if (-not (Test-Path $ProgData)) { New-Item -Path $ProgData -ItemType Directory -Force | Out-Null }
+        $snap = [pscustomobject]@{
+            AgentID = [string]$regObj.AgentID
+            AgentPK = [string]$regObj.AgentPK
+            BaseURL = [string]$regObj.BaseURL
+            ApiURL = [string]$regObj.ApiURL
+            Token = [string]$regObj.Token
+            MeshDir = if ($regObj.MeshDir) { [string]$regObj.MeshDir } else { '' }
+        }
+        $newJson = $snap | ConvertTo-Json -Compress
+        $curJson = ''
+        if (Test-Path $RegBackupFile) {
+            $curJson = [System.IO.File]::ReadAllText($RegBackupFile, [System.Text.Encoding]::UTF8).Trim()
+        }
+        if ($curJson -ne $newJson) {
+            [System.IO.File]::WriteAllText($RegBackupFile, $newJson, (New-Object System.Text.UTF8Encoding($false)))
+            & icacls.exe "$RegBackupFile" /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)" 2>$null | Out-Null
+        }
+    } catch {}
+}
+
+function Restore-RegFromBackup() {
+    if (-not (Test-Path $RegBackupFile)) { return $false }
+    try {
+        $raw = [System.IO.File]::ReadAllText($RegBackupFile, [System.Text.Encoding]::UTF8)
+        if (-not $raw) { return $false }
+        $bk = $raw | ConvertFrom-Json
+        if (-not ($bk -and $bk.AgentID -and $bk.BaseURL -and $bk.Token)) { return $false }
+        Ensure-RegKeySafe $RegPath
+        $cur = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
+        $changed = $false
+        foreach ($kv in @(
+            @('BaseURL', [string]$bk.BaseURL),
+            @('ApiURL', [string]$bk.ApiURL),
+            @('AgentID', [string]$bk.AgentID),
+            @('AgentPK', [string]$bk.AgentPK),
+            @('Token', [string]$bk.Token),
+            @('MeshDir', [string]$bk.MeshDir)
+        )) {
+            $kName = $kv[0]; $kVal = $kv[1]
+            if ($kVal -and (-not ($cur -and $cur.$kName))) {
+                Set-ItemProperty -Path $RegPath -Name $kName -Value $kVal -Type String -Force -ErrorAction SilentlyContinue
+                $changed = $true
+            }
+        }
+        if ($changed) { Write-WdLog "Registro TacticalRMM estava incompleto -> restaurado do backup local (AgentID=$($bk.AgentID))" }
+        return $changed
+    } catch {
+        return $false
+    }
 }
 
 function Test-TcpQuick([string]$targetHost, [int]$port, [int]$ms) {
@@ -151,23 +220,77 @@ function Ensure-SvcHealthy([string]$svcName, [string]$procPattern) {
     return [string]$svc.Status
 }
 
-$reg = Get-ItemProperty -Path 'HKLM:\SOFTWARE\TacticalRMM' -ErrorAction SilentlyContinue
-if (-not ($reg -and $reg.AgentID)) { exit 0 }
+function Restart-TacClean([string]$reason) {
+    Write-WdLog $reason
+    try {
+        Restart-Service -Name 'tacticalrmm' -Force -ErrorAction Stop
+    } catch {
+        Stop-Process -Name 'tacticalrmm' -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+        Start-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue
+    }
+}
 
+# 0. Self-heal registry from local backup if AgentID/BaseURL/Token were ever cleared
+$reg = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
+$regWasRestored = $false
+if (-not ($reg -and $reg.AgentID -and $reg.BaseURL -and $reg.Token)) {
+    $regWasRestored = Restore-RegFromBackup
+    if ($regWasRestored) {
+        $reg = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
+    }
+}
+if (-not ($reg -and $reg.AgentID)) { exit 0 }
+Save-RegBackup $reg
+
+$baseUrl = ''
+if ($reg.BaseURL) {
+    $baseUrl = ([string]$reg.BaseURL).Trim().TrimEnd('/')
+} elseif ($reg.ApiURL) {
+    $rawApi = ([string]$reg.ApiURL).Trim().TrimEnd('/')
+    $baseUrl = if ($rawApi -match '^https?://') { $rawApi } else { "https://$rawApi" }
+}
 $apiHost = ''
 if ($reg.ApiURL) {
     $apiHost = ([string]$reg.ApiURL -replace '^https?://', '' -replace '/.*$', '' -replace ':\d+$', '').Trim()
-} elseif ($reg.BaseURL) {
-    $apiHost = ([string]$reg.BaseURL -replace '^https?://', '' -replace '/.*$', '' -replace ':\d+$', '').Trim()
+} elseif ($baseUrl) {
+    $apiHost = ($baseUrl -replace '^https?://', '' -replace '/.*$', '' -replace ':\d+$', '').Trim()
 }
 
 # 1. Always keep tacticalrmm running and configured for infinite failure recovery
 $tacStatus = Ensure-SvcHealthy 'tacticalrmm' 'tacticalrmm*'
+if ($regWasRestored) {
+    Touch-Cooldown $TacCooldownFile
+    Restart-TacClean "Registro restaurado do backup local -> reiniciando tacticalrmm para reconectar..."
+}
 
-# 2. Keep Mesh Agent running ONLY when NOT in banking pause ('permanent'/'temporary') or Disabled
+# 2. Server-verified health check (eliminates blind guessing on zombie TCP sockets or hung WMI goroutines!)
+$srvStatus = $null
+$serverSaysOverdue = $false
+$srvMeshProtected = $false
+$srvSecs = 0
+$apiReachable = $false
+if ($apiHost -and (Test-TcpQuick $apiHost 443 2000)) {
+    $apiReachable = $true
+    if ($baseUrl -and $reg.Token) {
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $srvStatus = Invoke-RestMethod -Uri "$baseUrl/api/v3/ha-status/" -Method Get -Headers @{ Authorization = "Token $($reg.Token)" } -TimeoutSec 6 -ErrorAction Stop
+            if ($srvStatus) {
+                $srvSecs = [int]$srvStatus.seconds_since_seen
+                $srvMeshProtected = [bool]$srvStatus.mesh_protected
+                if ([bool]$srvStatus.overdue -and $srvSecs -ge 240) {
+                    $serverSaysOverdue = $true
+                }
+            }
+        } catch {}
+    }
+}
+
+# 3. Keep Mesh Agent running ONLY when NOT in banking pause ('permanent'/'temporary') or Disabled or server-protected
 $pauseMode = ([string]$reg.MeshPauseMode).Trim().ToLower()
 $meshWmi = Get-CimInstance Win32_Service -Filter "Name='Mesh Agent'" -ErrorAction SilentlyContinue
-$isMeshProtected = ($pauseMode -in @('permanent', 'temporary')) -or ($meshWmi -and $meshWmi.StartMode -eq 'Disabled')
+$isMeshProtected = ($pauseMode -in @('permanent', 'temporary')) -or ($meshWmi -and $meshWmi.StartMode -eq 'Disabled') -or $srvMeshProtected
 $meshExe = $null
 $meshCands = @()
 if ($reg.MeshDir) { $meshCands += (Join-Path $reg.MeshDir 'MeshAgent.exe') }
@@ -189,8 +312,8 @@ if (-not $isMeshProtected) {
     $null = Ensure-SvcHealthy 'Mesh Agent' 'MeshAgent*'
 }
 
-# 3. Zombie NATS / dead WebSocket check (ONLY restart when API server TCP 443 is actually reachable!)
-if ($apiHost -and (Test-TcpQuick $apiHost 443 2000)) {
+# 4. Restart stuck/overdue tacticalrmm or disconnected Mesh Agent ONLY when API server TCP 443 is reachable
+if ($apiReachable) {
     $tacProc = Get-Process -Name 'tacticalrmm' -ErrorAction SilentlyContinue | Select-Object -First 1
     $tacAgeMin = 99
     if ($tacProc) {
@@ -203,7 +326,7 @@ if ($apiHost -and (Test-TcpQuick $apiHost 443 2000)) {
         try {
             $tail = @(Get-Content -Path $agentLog -Tail 6 -ErrorAction SilentlyContinue)
             if ($tail.Count -ge 4) {
-                $errCnt = @($tail | Where-Object { $_ -match 'RECONNECTING|stale connection|NATS disconnected|outbound buffer limit' }).Count
+                $errCnt = @($tail | Where-Object { $_ -match 'RECONNECTING|stale connection|NATS disconnected|outbound buffer limit|Authorization Violation' }).Count
                 if ($errCnt -ge 4) {
                     $logAge = ((Get-Date) - (Get-Item $agentLog).LastWriteTime).TotalMinutes
                     if ($logAge -le 6) { $logStuck = $true }
@@ -212,17 +335,10 @@ if ($apiHost -and (Test-TcpQuick $apiHost 443 2000)) {
         } catch {}
     }
 
-    if ($tacStatus -eq 'Running' -and $tacAgeMin -ge 2.5 -and ((-not $tacHasTcp) -or $logStuck)) {
+    if ($tacStatus -eq 'Running' -and $tacAgeMin -ge 2.5 -and ($serverSaysOverdue -or (-not $tacHasTcp) -or $logStuck)) {
         if (Test-CooldownReady $TacCooldownFile 10) {
             Touch-Cooldown $TacCooldownFile
-            Write-WdLog "Zombie NATS detectado (tcp=$tacHasTcp, logStuck=$logStuck, api=$apiHost OK) -> reiniciando tacticalrmm..."
-            try {
-                Restart-Service -Name 'tacticalrmm' -Force -ErrorAction Stop
-            } catch {
-                Stop-Process -Name 'tacticalrmm' -Force -ErrorAction SilentlyContinue
-                Start-Sleep -Seconds 2
-                Start-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue
-            }
+            Restart-TacClean "Auto-cura NATS disparada (serverOverdue=$serverSaysOverdue, secs=$srvSecs, tcp=$tacHasTcp, logStuck=$logStuck, api=$apiHost OK) -> reiniciando tacticalrmm..."
         }
     }
 
@@ -251,6 +367,125 @@ if ($apiHost -and (Test-TcpQuick $apiHost 443 2000)) {
 """
 
 
+_SAFE_CMD_VAL_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
+
+
+def _resolve_agent_api_urls() -> tuple[str, str]:
+    """Resolve (base_url, api_host) dynamically from settings.ALLOWED_HOSTS."""
+    api_host = ""
+    for candidate in getattr(settings, "ALLOWED_HOSTS", []) or []:
+        val = str(candidate or "").strip()
+        if not val or val in ("*", "localhost", "127.0.0.1", "::1"):
+            continue
+        cleaned = re.sub(r"^https?://", "", val, flags=re.IGNORECASE).split("/")[0].split(":")[0].strip()
+        if cleaned:
+            api_host = cleaned
+            break
+    if not api_host:
+        return "", ""
+    return f"https://{api_host}", api_host
+
+
+def _build_agent_reg_payloads(agents: list[Agent]) -> dict[str, dict[str, str]]:
+    """
+    Batch-fetches exact HKLM\\SOFTWARE\\TacticalRMM values (BaseURL, ApiURL, AgentID, AgentPK, Token)
+    for existing agents in ONE SQL query so wiped registries self-heal with ZERO duplicate agents.
+    """
+    if not agents:
+        return {}
+    base_url, api_host = _resolve_agent_api_urls()
+    if not base_url or not api_host:
+        return {}
+
+    tok_map: dict[str, str] = {}
+    with suppress(Exception):
+        for aid, key in Token.objects.filter(
+            user__agent__in=agents
+        ).values_list("user__agent__agent_id", "key"):
+            if aid and key:
+                tok_map[str(aid)] = str(key)
+
+    payloads: dict[str, dict[str, str]] = {}
+    for ag in agents:
+        tok = tok_map.get(ag.agent_id, "")
+        if not tok:
+            continue
+        payloads[ag.agent_id] = {
+            "base_url": base_url,
+            "api_url": api_host,
+            "agent_id": str(ag.agent_id),
+            "agent_pk": str(ag.pk),
+            "token": tok,
+        }
+    return payloads
+
+
+def _build_mesh_reg_restore_cmd(reg_info: dict[str, str] | None) -> str:
+    """
+    Builds a compact native cmd.exe (shell=1) command for MeshCentral runcommands that:
+      1. Restores HKLM\\SOFTWARE\\TacticalRMM (BaseURL, ApiURL, AgentID, AgentPK, Token) safely via reg add /reg:64
+         (NEVER wipes existing registry values, NEVER creates duplicate agents).
+      2. Hardens tacticalrmm service (start=auto, infinite failure recovery) and cleanly restarts tacticalrmm.
+    """
+    parts: list[str] = []
+    if isinstance(reg_info, dict):
+        reg_pairs = [
+            ("BaseURL", str(reg_info.get("base_url") or "")),
+            ("ApiURL", str(reg_info.get("api_url") or "")),
+            ("AgentID", str(reg_info.get("agent_id") or "")),
+            ("AgentPK", str(reg_info.get("agent_pk") or "")),
+            ("Token", str(reg_info.get("token") or "")),
+        ]
+        if all(v and _SAFE_CMD_VAL_RE.match(v) for _, v in reg_pairs):
+            for k, v in reg_pairs:
+                parts.append(
+                    f'reg add "HKLM\\SOFTWARE\\TacticalRMM" /v {k} /t REG_SZ /d "{v}" /f /reg:64 >nul 2>&1'
+                )
+    parts.extend(
+        [
+            "sc config tacticalrmm start= auto >nul 2>&1",
+            "sc failure tacticalrmm reset= 0 actions= restart/5000/restart/15000/restart/30000 >nul 2>&1",
+            "net stop tacticalrmm /y >nul 2>&1",
+            "taskkill /F /IM tacticalrmm.exe >nul 2>&1",
+            "net start tacticalrmm >nul 2>&1",
+        ]
+    )
+    return " & ".join(parts)
+
+
+class AgentHAWatchdogStatusView(APIView):
+    """
+    GET /api/v3/ha-status/ -> Authenticated with the agent's own DRF Token.
+    Allows local Watchdog v3 to verify whether the server sees this machine as Overdue/Offline
+    while HTTPS 443 is reachable (eliminating blind zombie-socket guesswork) and confirms banking protection.
+    """
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request) -> Response:
+        agent = get_object_or_404(
+            Agent.objects.defer(*AGENT_DEFER),
+            user=request.user,
+        )
+        now = djangotime.now()
+        secs = (
+            int((now - agent.last_seen).total_seconds())
+            if agent.last_seen
+            else 999999
+        )
+        pause_map = get_mesh_pause_map()
+        return Response(
+            {
+                "agent_id": agent.agent_id,
+                "status": agent.status,
+                "overdue": agent.status != AGENT_STATUS_ONLINE,
+                "seconds_since_seen": secs,
+                "mesh_protected": agent.agent_id in pause_map,
+            }
+        )
+
+
 def build_windows_ha_shield_ps1(
     *,
     keep_mesh_paused: bool = False,
@@ -258,35 +493,54 @@ def build_windows_ha_shield_ps1(
     disable_sleep: bool = True,
     result_json_path: str = "",
     reinstall_b64: str = "",
+    reg_restore: dict[str, str] | None = None,
+    force_restart_tac: bool = False,
 ) -> str:
     """
     Build an idempotent, zero-duplicate PowerShell script that:
-      - Diagnoses WHY Tactical RMM / Mesh Agent was disconnected on a Windows machine
+      - Safely restores missing HKLM\\SOFTWARE\\TacticalRMM values (BaseURL/ApiURL/AgentID/AgentPK/Token)
+        WITHOUT ever wiping existing registry values or creating duplicate agents
+      - Saves an ACL-protected local backup (SYSTEM + Administrators only) for Watchdog v3 self-healing
       - Hardens Defender exclusions, Firewall TCP 443 allow rules, and AC sleep policy
       - Restores Automatic start + infinite sc.exe failure recovery on both services
       - Strictly respects 'Mesh Desativado' (keep_mesh_paused / permanent / Disabled) for banking PCs
       - Recovers missing/broken Mesh Agent + syncs live MeshNodeID
-      - Installs the permanent 5-minute + Startup local Watchdog ('TacticalRMM_HA_Watchdog')
+      - Installs the permanent 5-minute + Startup server-verified Watchdog v3 ('TacticalRMM_HA_Watchdog')
       - Outputs structured JSON ('SHIELD_JSON:...') and optionally saves it to result_json_path
     """
     wd_b64 = base64.b64encode(WINDOWS_HA_WATCHDOG_PS1.encode("utf-8")).decode("ascii")
     keep_str = "$true" if keep_mesh_paused else "$false"
     force_str = "$true" if force_unpause_mesh else "$false"
     sleep_str = "$true" if disable_sleep else "$false"
+    force_tac_str = "$true" if force_restart_tac else "$false"
     res_path_esc = result_json_path.replace("'", "''")
     reinst_esc = reinstall_b64.replace("'", "''")
+    reg_restore_b64 = (
+        base64.b64encode(json.dumps(reg_restore, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        if isinstance(reg_restore, dict) and reg_restore.get("agent_id")
+        else ""
+    )
 
     return f"""[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Continue'
 $KeepMeshPaused = {keep_str}
 $ForceUnpause = {force_str}
 $DisableSleep = {sleep_str}
+$ForceRestartTac = {force_tac_str}
 $ResultJsonPath = '{res_path_esc}'
 $ReinstallB64 = '{reinst_esc}'
+$RegRestoreB64 = '{reg_restore_b64}'
 $WatchdogB64 = '{wd_b64}'
+$RegPath = 'HKLM:\\SOFTWARE\\TacticalRMM'
 
 $causes = New-Object System.Collections.ArrayList
 $fixes = New-Object System.Collections.ArrayList
+
+function Ensure-RegKeySafe([string]$path) {{
+    if (-not (Test-Path $path)) {{
+        New-Item -Path $path -Force -ErrorAction SilentlyContinue | Out-Null
+    }}
+}}
 
 function Test-TcpQuick([string]$targetHost, [int]$port, [int]$ms) {{
     if (-not $targetHost) {{ return $false }}
@@ -332,7 +586,48 @@ function Test-ProcTcp([string]$procName, [int[]]$ports) {{
     }}
 }}
 
-$reg = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -ErrorAction SilentlyContinue
+# 0. Check & restore wiped/incomplete HKLM:\\SOFTWARE\\TacticalRMM BEFORE inspecting agent health (ZERO duplicates!)
+$regRestoreObj = $null
+if ($RegRestoreB64) {{
+    try {{ $regRestoreObj = ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($RegRestoreB64))) | ConvertFrom-Json }} catch {{}}
+}}
+if ((-not $regRestoreObj) -and $env:TRMM_REG_RESTORE_B64) {{
+    try {{ $regRestoreObj = ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:TRMM_REG_RESTORE_B64))) | ConvertFrom-Json }} catch {{}}
+}}
+$lanRegFile = 'C:\\Windows\\Temp\\trmm-reg-restore.json'
+if ((-not $regRestoreObj) -and (Test-Path -LiteralPath $lanRegFile)) {{
+    try {{
+        $rawRf = [System.IO.File]::ReadAllText($lanRegFile, [System.Text.Encoding]::UTF8)
+        if ($rawRf) {{ $regRestoreObj = $rawRf | ConvertFrom-Json }}
+    }} catch {{}}
+    Remove-Item -LiteralPath $lanRegFile -Force -ErrorAction SilentlyContinue
+}}
+
+$reg = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
+$regRestored = $false
+if ($regRestoreObj -and $regRestoreObj.agent_id -and $regRestoreObj.base_url -and $regRestoreObj.token) {{
+    Ensure-RegKeySafe $RegPath
+    $reg = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
+    foreach ($kv in @(
+        @('BaseURL', [string]$regRestoreObj.base_url),
+        @('ApiURL', [string]$regRestoreObj.api_url),
+        @('AgentID', [string]$regRestoreObj.agent_id),
+        @('AgentPK', [string]$regRestoreObj.agent_pk),
+        @('Token', [string]$regRestoreObj.token)
+    )) {{
+        $kName = $kv[0]; $kVal = $kv[1]
+        if ($kVal -and (-not ($reg -and $reg.$kName))) {{
+            Set-ItemProperty -Path $RegPath -Name $kName -Value $kVal -Type String -Force -ErrorAction SilentlyContinue
+            $regRestored = $true
+        }}
+    }}
+    if ($regRestored) {{
+        [void]$causes.Add('Registro TacticalRMM estava incompleto (AgentID/BaseURL/Token ausentes)')
+        [void]$fixes.Add('Registro TacticalRMM restaurado sem duplicar agente')
+        $reg = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
+    }}
+}}
+
 $hasReg = [bool]($reg -and $reg.AgentID)
 $agentId = if ($hasReg) {{ [string]$reg.AgentID }} else {{ '' }}
 $pauseBefore = if ($reg -and $reg.MeshPauseMode) {{ ([string]$reg.MeshPauseMode).Trim().ToLower() }} else {{ '' }}
@@ -369,11 +664,13 @@ $tacTcpBefore = Test-ProcTcp 'tacticalrmm' @(443, 4222)
 $meshTcpBefore = Test-ProcTcp 'MeshAgent' @(443)
 
 $logStuck = $false
+$agentLogTail = @()
 $agentLog = 'C:\\Program Files\\TacticalAgent\\agent.log'
 if (Test-Path $agentLog) {{
     try {{
         $tail = @(Get-Content -Path $agentLog -Tail 6 -ErrorAction SilentlyContinue)
-        $errCnt = @($tail | Where-Object {{ $_ -match 'RECONNECTING|stale connection|NATS disconnected|outbound buffer limit' }}).Count
+        $agentLogTail = @($tail | Select-Object -Last 4)
+        $errCnt = @($tail | Where-Object {{ $_ -match 'RECONNECTING|stale connection|NATS disconnected|outbound buffer limit|Authorization Violation' }}).Count
         if ($errCnt -ge 3) {{ $logStuck = $true }}
     }} catch {{}}
 }}
@@ -432,7 +729,7 @@ if ((-not $hasReg -or -not $hasTacExe) -and $ReinstallB64) {{
         $reinstCode = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ReinstallB64))
         & ([scriptblock]::Create($reinstCode)) | Out-Null
         [void]$fixes.Add('Agente Tactical reinstalado via instalador limpo')
-        $reg = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -ErrorAction SilentlyContinue
+        $reg = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
         $hasReg = [bool]($reg -and $reg.AgentID)
         $agentId = if ($hasReg) {{ [string]$reg.AgentID }} else {{ '' }}
         if (Test-Path 'C:\\Program Files\\TacticalAgent\\tacticalrmm.exe') {{
@@ -444,14 +741,34 @@ if ((-not $hasReg -or -not $hasTacExe) -and $ReinstallB64) {{
     }}
 }}
 
-# 5. Harden & start/restart tacticalrmm service
+# 4b. Persist ACL-protected local backup of HKLM:\\SOFTWARE\\TacticalRMM (SYSTEM + Administrators only)
+try {{
+    $regNow = Get-ItemProperty -Path $RegPath -ErrorAction SilentlyContinue
+    if ($regNow -and $regNow.AgentID -and $regNow.BaseURL -and $regNow.Token) {{
+        $progDataBk = 'C:\\ProgramData\\TacticalRMM'
+        if (-not (Test-Path $progDataBk)) {{ New-Item -Path $progDataBk -ItemType Directory -Force | Out-Null }}
+        $bkPath = "$progDataBk\\agent-reg-backup.json"
+        $bkObj = [pscustomobject]@{{
+            AgentID = [string]$regNow.AgentID
+            AgentPK = [string]$regNow.AgentPK
+            BaseURL = [string]$regNow.BaseURL
+            ApiURL = [string]$regNow.ApiURL
+            Token = [string]$regNow.Token
+            MeshDir = if ($regNow.MeshDir) {{ [string]$regNow.MeshDir }} else {{ '' }}
+        }}
+        [System.IO.File]::WriteAllText($bkPath, ($bkObj | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+        & icacls.exe "$bkPath" /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)" 2>$null | Out-Null
+    }}
+}} catch {{}}
+
+# 5. Harden & start/restart tacticalrmm service (NEVER kill own active NATS runscriptfull session unless ForceRestartTac=$true!)
 if ($hasReg) {{
     & sc.exe config tacticalrmm start= auto 2>$null | Out-Null
     & sc.exe failure tacticalrmm reset= 0 actions= restart/5000/restart/15000/restart/30000 2>$null | Out-Null
     & sc.exe failureflag tacticalrmm 1 2>$null | Out-Null
     $tsvc = Get-Service -Name 'tacticalrmm' -ErrorAction SilentlyContinue
     if ($tsvc) {{
-        $needTacRestart = ($tsvc.Status -ne 'Running') -or (-not $tacTcpBefore) -or $logStuck
+        $needTacRestart = $ForceRestartTac -or ($tsvc.Status -ne 'Running')
         if ($needTacRestart) {{
             if ($tsvc.Status -in @('StopPending','StartPending','PausePending')) {{
                 Stop-Process -Name 'tacticalrmm' -Force -ErrorAction SilentlyContinue
@@ -477,8 +794,8 @@ if ($hasReg) {{
 # 6. Harden & restore Mesh Agent (STRICTLY protecting all 'Mesh Desativado' banking PCs unless ForceUnpause=$true)
 $shouldKeepMeshPaused = ($KeepMeshPaused -or ($pauseBefore -eq 'permanent') -or ($meshBeforeStart -eq 'Disabled')) -and (-not $ForceUnpause)
 if (-not $shouldKeepMeshPaused) {{
-    New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null
-    Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Name 'MeshPauseMode' -Value 'active' -Force -ErrorAction SilentlyContinue
+    Ensure-RegKeySafe $RegPath
+    Set-ItemProperty -Path $RegPath -Name 'MeshPauseMode' -Value 'active' -Force -ErrorAction SilentlyContinue
     $msvc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue
     if ((-not $msvc -or -not $meshExe) -and $hasTacExe) {{
         & $tacExe -m recovermesh 2>&1 | Out-Null
@@ -515,13 +832,13 @@ if (-not $shouldKeepMeshPaused) {{
     }}
 }} else {{
     if ($KeepMeshPaused -and ($pauseBefore -notin @('permanent', 'temporary'))) {{
-        New-Item -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Force -ErrorAction SilentlyContinue | Out-Null
-        Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\TacticalRMM' -Name 'MeshPauseMode' -Value 'permanent' -Force -ErrorAction SilentlyContinue
+        Ensure-RegKeySafe $RegPath
+        Set-ItemProperty -Path $RegPath -Name 'MeshPauseMode' -Value 'permanent' -Force -ErrorAction SilentlyContinue
     }}
     [void]$fixes.Add('Mesh Desativado (Modo Banco) 100% preservado — apenas Tactical blindado')
 }}
 
-# 7. Install permanent local Watchdog script + Scheduled Task (Startup + every 5 min as SYSTEM)
+# 7. Install permanent local Watchdog v3 script + Scheduled Task (Startup + every 5 min as SYSTEM)
 $wdInstalled = $false
 try {{
     $progData = 'C:\\ProgramData\\TacticalRMM'
@@ -544,7 +861,7 @@ try {{
         & schtasks.exe /Create /TN $taskName /TR "powershell.exe $taskArg" /SC MINUTE /MO 5 /RL HIGHEST /RU SYSTEM /F 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) {{ $wdInstalled = $true }}
     }}
-    if ($wdInstalled) {{ [void]$fixes.Add('Watchdog HA 5min+Boot instalado') }}
+    if ($wdInstalled) {{ [void]$fixes.Add('Watchdog HA v3 (5min+Boot+ServerCheck) instalado') }}
 }} catch {{
     [void]$fixes.Add("Aviso Watchdog: $($_.Exception.Message)")
 }}
@@ -575,6 +892,7 @@ $resObj = [pscustomobject]@{{
     ok = $okFinal
     hostname = [string]$env:COMPUTERNAME
     agent_id = $agentId
+    reg_restored = $regRestored
     tac_before = $tacBeforeStatus
     tac_after = $tacAfter
     tac_tcp_after = $tacTcpAfter
@@ -585,6 +903,7 @@ $resObj = [pscustomobject]@{{
     mesh_paused_perm = $shouldKeepMeshPaused
     watchdog_installed = $wdInstalled
     api_tcp_ok = $apiTcpOk
+    agent_log_tail = @($agentLogTail)
     causes = @($causes.ToArray())
     fixes = @($fixes.ToArray())
 }}
@@ -793,6 +1112,16 @@ $workerScript = {{
     $smbErr = ''
     $wmiErr = ''
     $scriptBody = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sB64))
+    $regRestoreJson = ''
+    $regRestoreB64 = ''
+    if ($tObj.reg_restore) {{
+        try {{
+            $regRestoreJson = ($tObj.reg_restore | ConvertTo-Json -Compress)
+            if ($regRestoreJson) {{
+                $regRestoreB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($regRestoreJson))
+            }}
+        }} catch {{}}
+    }}
 
     # 1. Try WinRM first (fastest + direct stdout return)
     if ($winrmOpen) {{
@@ -800,11 +1129,16 @@ $workerScript = {{
             $icParams = @{{
                 ComputerName = $targetHost
                 ErrorAction = 'Stop'
-                ArgumentList = @($sB64)
+                ArgumentList = @($sB64, $regRestoreB64)
                 ScriptBlock = {{
-                    param($innerB64)
+                    param($innerB64, $innerRegB64)
+                    if ($innerRegB64) {{ $env:TRMM_REG_RESTORE_B64 = $innerRegB64 }}
                     $code = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($innerB64))
-                    & ([scriptblock]::Create($code))
+                    try {{
+                        & ([scriptblock]::Create($code))
+                    }} finally {{
+                        $env:TRMM_REG_RESTORE_B64 = ''
+                    }}
                 }}
             }}
             if ($null -ne $cred) {{ $icParams['Credential'] = $cred }}
@@ -828,6 +1162,8 @@ $workerScript = {{
                 mesh_node_id = if ($parsed) {{ [string]$parsed.mesh_node_id }} else {{ '' }}
                 tac_after = if ($parsed) {{ [string]$parsed.tac_after }} else {{ '' }}
                 mesh_after = if ($parsed) {{ [string]$parsed.mesh_after }} else {{ '' }}
+                watchdog_installed = if ($parsed) {{ [bool]$parsed.watchdog_installed }} else {{ $false }}
+                reg_restored = if ($parsed) {{ [bool]$parsed.reg_restored }} else {{ $false }}
                 detail = if ($parsed) {{ "Tactical: $($parsed.tac_before)->$($parsed.tac_after) | Mesh: $($parsed.mesh_before)->$($parsed.mesh_after)" }} else {{ $outText }}
             }}
         }} catch {{
@@ -853,7 +1189,12 @@ $workerScript = {{
             if (-not (Test-Path -LiteralPath $tempDir)) {{ New-Item -Path $tempDir -ItemType Directory -Force -ErrorAction Stop | Out-Null }}
             $remotePs = "$tempDir\trmm-ha-shield.ps1"
             $remoteRes = "$tempDir\trmm-shield-res.json"
+            $remoteReg = "$tempDir\trmm-reg-restore.json"
             if (Test-Path -LiteralPath $remoteRes) {{ Remove-Item -LiteralPath $remoteRes -Force -ErrorAction SilentlyContinue }}
+            if (Test-Path -LiteralPath $remoteReg) {{ Remove-Item -LiteralPath $remoteReg -Force -ErrorAction SilentlyContinue }}
+            if ($regRestoreJson) {{
+                [System.IO.File]::WriteAllText($remoteReg, $regRestoreJson, (New-Object System.Text.UTF8Encoding($false)))
+            }}
             [System.IO.File]::WriteAllText($remotePs, $scriptBody, (New-Object System.Text.UTF8Encoding($false)))
             $fileCopied = $true
             if ($usedNetUse) {{
@@ -879,12 +1220,12 @@ $workerScript = {{
             if ($LASTEXITCODE -eq 0) {{
                 $runOut = ((& schtasks.exe @stRun 2>&1 | Out-String) -replace '\s+', ' ').Trim()
                 $parsed = $null
-                # Re-open ADMIN$ briefly to read back live diagnostic JSON (up to 12s)
+                # Re-open ADMIN$ briefly to read back live diagnostic JSON (up to 16s)
                 if ($rawUser -and $rawPass) {{
                     & net.exe use $uncAdmin $rawPass "/user:$rawUser" /persistent:no 2>$null | Out-Null
                     $usedNetUse = $true
                 }}
-                for ($w = 0; $w -lt 12; $w++) {{
+                for ($w = 0; $w -lt 16; $w++) {{
                     Start-Sleep -Seconds 1
                     if (Test-Path -LiteralPath $remoteRes) {{
                         try {{
@@ -898,6 +1239,7 @@ $workerScript = {{
                     }}
                 }}
                 Remove-Item -LiteralPath $remotePs -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $remoteReg -Force -ErrorAction SilentlyContinue
                 if ($usedNetUse) {{
                     & net.exe use $uncAdmin /delete /y 2>$null | Out-Null
                     $usedNetUse = $false
@@ -915,6 +1257,8 @@ $workerScript = {{
                     mesh_node_id = if ($parsed) {{ [string]$parsed.mesh_node_id }} else {{ '' }}
                     tac_after = if ($parsed) {{ [string]$parsed.tac_after }} else {{ '' }}
                     mesh_after = if ($parsed) {{ [string]$parsed.mesh_after }} else {{ '' }}
+                    watchdog_installed = if ($parsed) {{ [bool]$parsed.watchdog_installed }} else {{ $false }}
+                    reg_restored = if ($parsed) {{ [bool]$parsed.reg_restored }} else {{ $false }}
                     detail = if ($parsed) {{ "Tactical: $($parsed.tac_before)->$($parsed.tac_after) | Mesh: $($parsed.mesh_before)->$($parsed.mesh_after)" }} else {{ "Escudo HA disparado como SYSTEM ($runOut). Aguarde ~20s." }}
                 }}
             }} else {{
@@ -1040,7 +1384,7 @@ try {{
 # =============================================================================
 # Persistent HA Shield Registry + Fernet-Encrypted AD Autopilot Store
 # =============================================================================
-HA_SHIELD_VERSION = "v2"
+HA_SHIELD_VERSION = "v3"
 _AUTOPILOT_CRED_FILE = os.path.join(settings.BASE_DIR, "ha_autopilot_cred.enc")
 _SHIELD_REGISTRY_FILE = os.path.join(settings.BASE_DIR, "ha_shield_registry.json")
 
@@ -1251,11 +1595,14 @@ def recover_single_agent_via_ad_autopilot(agent: Agent) -> tuple[bool, str, dict
 
     pause_map = get_mesh_pause_map()
     is_bank_protected = agent.agent_id in pause_map
+    reg_payloads = _build_agent_reg_payloads([agent])
     ps_script = build_windows_ha_shield_ps1(
         keep_mesh_paused=is_bank_protected,
         force_unpause_mesh=bool(cfg.get("force_unpause_mesh", False)),
         disable_sleep=bool(cfg.get("disable_sleep", True)),
         result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
+        reg_restore=reg_payloads.get(agent.agent_id),
+        force_restart_tac=True,
     )
     shield_b64 = base64.b64encode(ps_script.encode("utf-8")).decode("ascii")
     ok_lan, lan_results, err_msg = _run_lan_shield_via_probe(
@@ -1265,6 +1612,7 @@ def recover_single_agent_via_ad_autopilot(agent: Agent) -> tuple[bool, str, dict
                 "agent_id": agent.agent_id,
                 "hostname": agent.hostname,
                 "ip": _agent_primary_local_ip(agent),
+                "reg_restore": reg_payloads.get(agent.agent_id),
             }
         ],
         shield_b64=shield_b64,
@@ -1284,7 +1632,8 @@ def recover_single_agent_via_ad_autopilot(agent: Agent) -> tuple[bool, str, dict
                 sync_mesh_perms_task.delay()
         if not is_bank_protected or bool(cfg.get("force_unpause_mesh", False)):
             clear_agent_mesh_pause_record(agent.agent_id)
-        _mark_agents_shielded([(agent.agent_id, agent.hostname)])
+        if item.get("watchdog_installed"):
+            _mark_agents_shielded([(agent.agent_id, agent.hostname)])
         causes = "; ".join(item.get("causes") or [])
         return (
             True,
@@ -1525,7 +1874,7 @@ class FleetAccessShieldView(APIView):
                 return Response(
                     {
                         "mode": mode,
-                        "message": "Configuração NATS de Alta Disponibilidade (ping 30s / max_pings_out 5 / write_deadline 15s) aplicada e recarregada!",
+                        "message": "Configuração NATS de Alta Disponibilidade (ping 30s / ping_max 5 / write_deadline 15s) aplicada e recarregada!",
                     }
                 )
             except Exception as exc:
@@ -1559,18 +1908,7 @@ class FleetAccessShieldView(APIView):
                 )
 
             pause_map = get_mesh_pause_map()
-            ps_script_normal = build_windows_ha_shield_ps1(
-                keep_mesh_paused=False,
-                force_unpause_mesh=force_unpause_mesh,
-                disable_sleep=disable_sleep,
-            )
-            ps_script_bank = build_windows_ha_shield_ps1(
-                keep_mesh_paused=True,
-                force_unpause_mesh=force_unpause_mesh,
-                disable_sleep=disable_sleep,
-            )
-            wrapped_normal = _wrap_ps_utf8_b64(ps_script_normal)
-            wrapped_bank = _wrap_ps_utf8_b64(ps_script_bank)
+            reg_payloads = _build_agent_reg_payloads(targets)
 
             async def _shield_all(agent_list: list[Agent]) -> list[dict[str, Any]]:
                 sem = asyncio.Semaphore(15)
@@ -1578,6 +1916,14 @@ class FleetAccessShieldView(APIView):
                 async def _one(ag: Agent) -> dict[str, Any]:
                     async with sem:
                         is_bank = (ag.agent_id in pause_map) and (not force_unpause_mesh)
+                        ps_code = build_windows_ha_shield_ps1(
+                            keep_mesh_paused=is_bank,
+                            force_unpause_mesh=force_unpause_mesh,
+                            disable_sleep=disable_sleep,
+                            reg_restore=reg_payloads.get(ag.agent_id),
+                            force_restart_tac=False,
+                        )
+                        wrapped = _wrap_ps_utf8_b64(ps_code)
                         raw = "timeout"
                         with suppress(Exception):
                             raw = await ag.nats_cmd(
@@ -1585,7 +1931,7 @@ class FleetAccessShieldView(APIView):
                                     "func": "runscriptfull",
                                     "timeout": 45,
                                     "script_args": [],
-                                    "payload": {"code": wrapped_bank if is_bank else wrapped_normal, "shell": "powershell"},
+                                    "payload": {"code": wrapped, "shell": "powershell"},
                                     "run_as_user": False,
                                     "env_vars": [],
                                 },
@@ -1722,25 +2068,29 @@ class FleetAccessShieldView(APIView):
                     }
                 )
 
-            win_cmd = (
-                "sc.exe config tacticalrmm start= auto 2>&1 | Out-Null; "
-                "sc.exe failure tacticalrmm reset= 0 actions= restart/5000/restart/15000/restart/30000 2>&1 | Out-Null; "
-                "try { Restart-Service -Name tacticalrmm -Force -ErrorAction Stop } "
-                "catch { Stop-Process -Name tacticalrmm -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; Start-Service -Name tacticalrmm -ErrorAction SilentlyContinue }"
-            )
+            reg_payloads = _build_agent_reg_payloads(candidates)
+            batch_items: list[tuple[str, str, int, int]] = []
+            for ag in candidates:
+                if ag.plat == AgentPlat.WINDOWS:
+                    cmd = _build_mesh_reg_restore_cmd(reg_payloads.get(ag.agent_id))
+                    shell = 1
+                elif ag.plat == AgentPlat.DARWIN:
+                    cmd, shell = "launchctl kickstart -k system/tacticalagent", 3
+                else:
+                    cmd, shell = "systemctl restart tacticalagent.service", 3
+                batch_items.append((ag.mesh_node_id, cmd, shell, 0))
+
+            outcomes: dict[str, str] = {}
+            batch_err = ""
+            try:
+                outcomes = asyncio.run(send_commands_batch_with_mesh(batch_items, uri))
+            except Exception as exc:
+                batch_err = str(exc)
 
             results: list[dict[str, Any]] = []
             for ag in candidates:
-                try:
-                    if ag.plat == AgentPlat.WINDOWS:
-                        cmd, shell = win_cmd, 2
-                    elif ag.plat == AgentPlat.DARWIN:
-                        cmd, shell = "launchctl kickstart -k system/tacticalagent", 3
-                    else:
-                        cmd, shell = "systemctl restart tacticalagent.service", 3
-                    asyncio.run(
-                        send_command_with_mesh(cmd, uri, ag.mesh_node_id, shell, 0)
-                    )
+                out_status = outcomes.get(ag.mesh_node_id, f"error: {batch_err or 'ws_failed'}")
+                if out_status == "ok":
                     results.append(
                         {
                             "agent_id": ag.agent_id,
@@ -1750,11 +2100,11 @@ class FleetAccessShieldView(APIView):
                             "method": "MeshCentral",
                             "status": "dispatched",
                             "causes": ["NATS estava Overdue, porém Mesh estava conectado"],
-                            "fixes": ["Comando de reinício + Watchdog HA enviado via MeshCentral"],
-                            "detail": "Comando enviado via túnel MeshCentral. Aguarde ~20s para o sinal ficar verde.",
+                            "fixes": ["Registro TacticalRMM restaurado + serviço tacticalrmm reiniciado via MeshCentral"],
+                            "detail": "Restauração de registro + reinício enviados via túnel MeshCentral. Aguarde ~15s para o sinal ficar verde.",
                         }
                     )
-                except Exception as exc:
+                else:
                     results.append(
                         {
                             "agent_id": ag.agent_id,
@@ -1763,9 +2113,9 @@ class FleetAccessShieldView(APIView):
                             "success": False,
                             "method": "MeshCentral",
                             "status": "failed",
-                            "causes": [str(exc)],
+                            "causes": [out_status],
                             "fixes": [],
-                            "detail": f"Erro ao enviar via MeshCentral: {exc}",
+                            "detail": f"Erro ao enviar via MeshCentral: {out_status}",
                         }
                     )
 
@@ -1871,6 +2221,14 @@ class FleetAccessShieldView(APIView):
                 )
 
             pause_map = get_mesh_pause_map()
+            by_aid = {a.agent_id: a for a in agents}
+            reg_payloads = _build_agent_reg_payloads(
+                [by_aid[t["agent_id"]] for t in target_objs if t.get("agent_id") in by_aid]
+            )
+            for t in target_objs:
+                if t.get("agent_id") in reg_payloads:
+                    t["reg_restore"] = reg_payloads[t["agent_id"]]
+
             regular_targets = [
                 t for t in target_objs if force_unpause_mesh or (t["agent_id"] not in pause_map)
             ]
@@ -1885,6 +2243,7 @@ class FleetAccessShieldView(APIView):
                     force_unpause_mesh=force_unpause_mesh,
                     disable_sleep=disable_sleep,
                     result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
+                    force_restart_tac=True,
                 )
                 ok_lan, reg_rows, err_msg = _run_lan_shield_via_probe(
                     probe,
@@ -1903,6 +2262,7 @@ class FleetAccessShieldView(APIView):
                     force_unpause_mesh=False,
                     disable_sleep=disable_sleep,
                     result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
+                    force_restart_tac=True,
                 )
                 ok_bank, bank_rows, err_bank = _run_lan_shield_via_probe(
                     probe,
@@ -1916,14 +2276,14 @@ class FleetAccessShieldView(APIView):
                 lan_results.extend(bank_rows)
 
             # Sync any live mesh_node_id returned from recovered machines (NEVER clear protected banking pause records!)
-            by_aid = {a.agent_id: a for a in agents}
             any_synced = False
             shielded_lan: list[tuple[str, str]] = []
             for r in lan_results:
                 aid = str(r.get("agent_id") or "")
                 ag = by_aid.get(aid)
                 if ag and r.get("success"):
-                    shielded_lan.append((ag.agent_id, ag.hostname))
+                    if r.get("watchdog_installed"):
+                        shielded_lan.append((ag.agent_id, ag.hostname))
                     live_nid = str(r.get("mesh_node_id") or "").strip()
                     if live_nid and len(live_nid) >= 32 and ag.mesh_node_id != live_nid:
                         with suppress(Exception):
@@ -1986,13 +2346,13 @@ def run_autonomous_fleet_access_heal() -> str:
     """
     from agents.views_enhanced import _wrap_ps_utf8_b64
 
-    # Stage 0: Ensure NATS HA config is active
+    # Stage 0: Ensure NATS HA config is valid (ping_interval 30s + ping_max 5, NEVER invalid max_pings_out)
     nats_conf_path = os.path.join(settings.BASE_DIR, "nats-rmm.conf")
     with suppress(Exception):
         if os.path.exists(nats_conf_path):
             with open(nats_conf_path, "r", encoding="utf-8") as fh:
                 nc_raw = fh.read()
-            if '"ping_interval"' not in nc_raw:
+            if ('"ping_max"' not in nc_raw) or ('"max_pings_out"' in nc_raw):
                 reload_nats()
 
     ap_cfg = load_ad_autopilot_config()
@@ -2062,24 +2422,13 @@ def run_autonomous_fleet_access_heal() -> str:
             cd_key = f"ha_heal:shield:{ag.agent_id}"
             if not cache.get(cd_key):
                 shield_targets.append(ag)
-                if len(shield_targets) >= 25:
+                if len(shield_targets) >= 80:
                     break
 
     shielded_online = 0
     any_node_updated = False
     if shield_targets:
-        ps_norm = build_windows_ha_shield_ps1(
-            keep_mesh_paused=False,
-            force_unpause_mesh=force_unpause,
-            disable_sleep=disable_sleep,
-        )
-        ps_bank = build_windows_ha_shield_ps1(
-            keep_mesh_paused=True,
-            force_unpause_mesh=False,
-            disable_sleep=disable_sleep,
-        )
-        wrapped_norm = _wrap_ps_utf8_b64(ps_norm)
-        wrapped_bank = _wrap_ps_utf8_b64(ps_bank)
+        reg_payloads_online = _build_agent_reg_payloads(shield_targets)
 
         async def _auto_shield_batch(ag_list: list[Agent]) -> list[tuple[Agent, dict[str, Any]]]:
             sem = asyncio.Semaphore(12)
@@ -2088,6 +2437,14 @@ def run_autonomous_fleet_access_heal() -> str:
                 async with sem:
                     cache.set(f"ha_heal:shield:{ag.agent_id}", 1, timeout=900)
                     is_bank = (ag.agent_id in pause_map) and (not force_unpause)
+                    ps_code = build_windows_ha_shield_ps1(
+                        keep_mesh_paused=is_bank,
+                        force_unpause_mesh=force_unpause,
+                        disable_sleep=disable_sleep,
+                        reg_restore=reg_payloads_online.get(ag.agent_id),
+                        force_restart_tac=False,
+                    )
+                    wrapped = _wrap_ps_utf8_b64(ps_code)
                     raw = "timeout"
                     with suppress(Exception):
                         raw = await ag.nats_cmd(
@@ -2095,7 +2452,7 @@ def run_autonomous_fleet_access_heal() -> str:
                                 "func": "runscriptfull",
                                 "timeout": 45,
                                 "script_args": [],
-                                "payload": {"code": wrapped_bank if is_bank else wrapped_norm, "shell": "powershell"},
+                                "payload": {"code": wrapped, "shell": "powershell"},
                                 "run_as_user": False,
                                 "env_vars": [],
                             },
@@ -2126,17 +2483,13 @@ def run_autonomous_fleet_access_heal() -> str:
                         clear_agent_mesh_pause_record(ag.agent_id)
             _mark_agents_shielded(newly_shielded)
 
-    # Stage 3: Resurrect Overdue/Offline agents whose Mesh Agent IS connected via MeshCentral
-    # Use a compact (<300 char) PowerShell command so MeshAgent runcommands never truncates the buffer;
-    # once tacticalrmm comes back online, Stage 2 automatically deploys the full 5-min Watchdog via runscriptfull.
+    # Stage 3: Resurrect ALL Overdue/Offline agents whose Mesh Agent IS connected via ONE MeshCentral WS call!
+    # Restores each PC's exact HKLM\SOFTWARE\TacticalRMM (BaseURL/ApiURL/AgentID/AgentPK/Token) via native reg.exe
+    # (zero duplicates!) and restarts tacticalrmm via cmd.exe (shell=1); once online, Stage 2 installs Watchdog v3.
     resurrected_mesh = 0
+    mesh_resurrected_ids: set[str] = set()
     if uri and mesh_reachable:
-        win_mesh_cmd = (
-            "sc.exe config tacticalrmm start= auto 2>&1 | Out-Null; "
-            "sc.exe failure tacticalrmm reset= 0 actions= restart/5000/restart/15000/restart/30000 2>&1 | Out-Null; "
-            "try { Restart-Service -Name tacticalrmm -Force -ErrorAction Stop } "
-            "catch { Stop-Process -Name tacticalrmm -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; Start-Service -Name tacticalrmm -ErrorAction SilentlyContinue }"
-        )
+        mesh_candidates: list[Agent] = []
         for ag in agents:
             if ag.status == AGENT_STATUS_ONLINE:
                 continue
@@ -2147,16 +2500,27 @@ def run_autonomous_fleet_access_heal() -> str:
             cd_key = f"ha_heal:tac:{ag.agent_id}"
             if cache.get(cd_key):
                 continue
-            cache.set(cd_key, 1, timeout=900)
-            with suppress(Exception):
+            cache.set(cd_key, 1, timeout=600)
+            mesh_candidates.append(ag)
+
+        if mesh_candidates:
+            reg_payloads_mesh = _build_agent_reg_payloads(mesh_candidates)
+            batch_items: list[tuple[str, str, int, int]] = []
+            for ag in mesh_candidates:
                 if ag.plat == AgentPlat.WINDOWS:
-                    cmd, shell = win_mesh_cmd, 2
+                    cmd = _build_mesh_reg_restore_cmd(reg_payloads_mesh.get(ag.agent_id))
+                    shell = 1
                 elif ag.plat == AgentPlat.DARWIN:
                     cmd, shell = "launchctl kickstart -k system/tacticalagent", 3
                 else:
                     cmd, shell = "systemctl restart tacticalagent.service", 3
-                asyncio.run(send_command_with_mesh(cmd, uri, ag.mesh_node_id, shell, 0))
-                resurrected_mesh += 1
+                batch_items.append((ag.mesh_node_id, cmd, shell, 0))
+            with suppress(Exception):
+                outcomes = asyncio.run(send_commands_batch_with_mesh(batch_items, uri))
+                for ag in mesh_candidates:
+                    if outcomes.get(ag.mesh_node_id) == "ok":
+                        resurrected_mesh += 1
+                        mesh_resurrected_ids.add(ag.agent_id)
 
     # Stage 5: Automatic LAN AD Recovery for Overdue/Offline Windows PCs when encrypted AD Autopilot is configured
     recovered_ad = 0
@@ -2166,10 +2530,12 @@ def run_autonomous_fleet_access_heal() -> str:
             ad_targets: list[dict[str, str]] = []
             by_aid: dict[str, Agent] = {}
             seen_h: set[str] = set()
-            # Prioritize Overdue first, then Offline
+            # Prioritize Overdue first, then Offline (skip PCs already revived via MeshCentral in Stage 3)
             offline_win = [
                 a for a in agents
-                if a.plat == AgentPlat.WINDOWS and a.status != AGENT_STATUS_ONLINE
+                if a.plat == AgentPlat.WINDOWS
+                and a.status != AGENT_STATUS_ONLINE
+                and a.agent_id not in mesh_resurrected_ids
             ]
             offline_win.sort(key=lambda x: (0 if x.status == AGENT_STATUS_OVERDUE else 1, (x.hostname or "").lower()))
             for ag in offline_win:
@@ -2193,6 +2559,10 @@ def run_autonomous_fleet_access_heal() -> str:
                     break
 
             if ad_targets:
+                reg_payloads_ad = _build_agent_reg_payloads(list(by_aid.values()))
+                for t in ad_targets:
+                    if t["agent_id"] in reg_payloads_ad:
+                        t["reg_restore"] = reg_payloads_ad[t["agent_id"]]
                 reg_ad = [t for t in ad_targets if force_unpause or (t["agent_id"] not in pause_map)]
                 bank_ad = [t for t in ad_targets if (not force_unpause) and (t["agent_id"] in pause_map)]
                 all_lan_rows: list[dict[str, Any]] = []
@@ -2202,6 +2572,7 @@ def run_autonomous_fleet_access_heal() -> str:
                         force_unpause_mesh=force_unpause,
                         disable_sleep=disable_sleep,
                         result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
+                        force_restart_tac=True,
                     )
                     ok_r, rows_r, _ = _run_lan_shield_via_probe(
                         probe,
@@ -2218,6 +2589,7 @@ def run_autonomous_fleet_access_heal() -> str:
                         force_unpause_mesh=False,
                         disable_sleep=disable_sleep,
                         result_json_path=r"C:\Windows\Temp\trmm-shield-res.json",
+                        force_restart_tac=True,
                     )
                     ok_b, rows_b, _ = _run_lan_shield_via_probe(
                         probe,
@@ -2235,7 +2607,8 @@ def run_autonomous_fleet_access_heal() -> str:
                         ag = by_aid.get(str(r.get("agent_id") or ""))
                         if ag and r.get("success"):
                             recovered_ad += 1
-                            shielded_lan.append((ag.agent_id, ag.hostname))
+                            if r.get("watchdog_installed"):
+                                shielded_lan.append((ag.agent_id, ag.hostname))
                             live_nid = str(r.get("mesh_node_id") or "").strip()
                             if live_nid and len(live_nid) >= 32 and ag.mesh_node_id != live_nid:
                                 with suppress(Exception):

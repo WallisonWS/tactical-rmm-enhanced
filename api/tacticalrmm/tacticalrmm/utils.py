@@ -266,7 +266,7 @@ def reload_nats() -> None:
         "accounts": accounts,
         "max_payload": 67108864,
         "ping_interval": "30s",
-        "max_pings_out": 5,
+        "ping_max": 5,
         "write_deadline": "15s",
         "host": nats_std_host,
         "port": nats_std_port,  # internal only
@@ -298,9 +298,14 @@ def reload_nats() -> None:
 
     if not settings.DOCKER_BUILD:
         time.sleep(0.5)
-        subprocess.run(
-            ["/usr/local/bin/nats-server", "-signal", "reload"], capture_output=True
+        res = subprocess.run(
+            ["/usr/local/bin/nats-server", "-signal", "reload"],
+            capture_output=True,
+            text=True,
         )
+        if res.returncode != 0:
+            err_txt = (res.stderr or res.stdout or "").strip()
+            DebugLog.error(message=f"nats-server reload failed (rc={res.returncode}): {err_txt}")
 
 
 @database_sync_to_async
