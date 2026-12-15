@@ -120,9 +120,9 @@ export default function () {
         state.tokenExpired = action;
       },
       SET_SPLITTER(state, val) {
-        // top toolbar is 50px. Filebar is 40px and agent filter + pagination bars are 78px
+        // top toolbar is 44px. Filebar is 30px and agent filter + pagination bars are 74px
         const kpiOffset = state.showKpiBar ? 92 : 0;
-        const availTable = Math.max(160, Screen.height - 50 - 40 - 78 - kpiOffset - val);
+        const availTable = Math.max(180, Screen.height - 44 - 30 - 74 - kpiOffset - val);
         state.tableHeight = `${availTable}px`;
 
         // q-tabs + separator + borders are ~42px

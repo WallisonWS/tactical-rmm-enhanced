@@ -2,11 +2,11 @@
   <div class="fit q-pa-none overflow-hidden">
     <q-table
       dense
-      :table-class="{
-        'table-bgcolor': !$q.dark.isActive,
-        'table-bgcolor-dark': $q.dark.isActive,
-      }"
-      class="agents-tbl-sticky trmm-fill-table"
+      :table-class="[
+        !$q.dark.isActive ? 'table-bgcolor' : 'table-bgcolor-dark',
+        `trmm-agent-table--${density || 'normal'}`,
+      ]"
+      class="agents-tbl-sticky trmm-fill-table trmm-agent-table"
       :table-style="{ 'max-height': '100%' }"
       :rows="agents"
       :filter="search"
@@ -16,7 +16,7 @@
       row-key="id"
       binary-state-sort
       virtual-scroll
-      :virtual-scroll-item-size="30"
+      :virtual-scroll-item-size="rowItemSize"
       :virtual-scroll-slice-size="30"
       :virtual-scroll-slice-ratio-before="1"
       :virtual-scroll-slice-ratio-after="1"
@@ -27,64 +27,64 @@
     >
       <!-- header slots -->
       <template v-slot:header-cell-smsalert="props">
-        <q-th auto-width :props="props">
-          <q-icon name="phone_android" size="1.5em">
+        <q-th auto-width :props="props" class="trmm-col-icon">
+          <q-icon name="phone_android" size="16px">
             <q-tooltip>{{ sms_overdue_text }}</q-tooltip>
           </q-icon>
         </q-th>
       </template>
       <template v-slot:header-cell-emailalert="props">
-        <q-th auto-width :props="props">
-          <q-icon name="email" size="1.5em">
+        <q-th auto-width :props="props" class="trmm-col-icon">
+          <q-icon name="email" size="16px">
             <q-tooltip>{{ email_overdue_text }}</q-tooltip>
           </q-icon>
         </q-th>
       </template>
       <template v-slot:header-cell-dashboardalert="props">
-        <q-th auto-width :props="props">
-          <q-icon name="notifications" size="1.5em">
+        <q-th auto-width :props="props" class="trmm-col-icon">
+          <q-icon name="notifications" size="16px">
             <q-tooltip>{{ dashboard_overdue_text }}</q-tooltip>
           </q-icon>
         </q-th>
       </template>
       <template v-slot:header-cell-plat="props">
-        <q-th auto-width :props="props"></q-th>
+        <q-th auto-width :props="props" class="trmm-col-icon"></q-th>
       </template>
       <template v-slot:header-cell-mon-type="props">
-        <q-th auto-width :props="props"></q-th>
+        <q-th auto-width :props="props" class="trmm-col-icon"></q-th>
       </template>
       <template v-slot:header-cell-checks-status="props">
-        <q-th :props="props">
-          <q-icon name="fas fa-check-double" size="1.2em">
-            <q-tooltip>Checks Status</q-tooltip>
+        <q-th auto-width :props="props" class="trmm-col-icon">
+          <q-icon name="fas fa-check-double" size="14px">
+            <q-tooltip>Status das Verificações</q-tooltip>
           </q-icon>
         </q-th>
       </template>
       <template v-slot:header-cell-patchespending="props">
-        <q-th auto-width :props="props">
-          <q-icon name="verified_user" size="1.5em">
-            <q-tooltip>Patches Pending</q-tooltip>
+        <q-th auto-width :props="props" class="trmm-col-icon">
+          <q-icon name="verified_user" size="16px">
+            <q-tooltip>Patches Pendentes</q-tooltip>
           </q-icon>
         </q-th>
       </template>
       <template v-slot:header-cell-pendingactions="props">
-        <q-th auto-width :props="props">
-          <q-icon name="far fa-clock" size="1.5em">
-            <q-tooltip>Pending Actions</q-tooltip>
+        <q-th auto-width :props="props" class="trmm-col-icon">
+          <q-icon name="far fa-clock" size="15px">
+            <q-tooltip>Ações Pendentes</q-tooltip>
           </q-icon>
         </q-th>
       </template>
       <template v-slot:header-cell-agentstatus="props">
-        <q-th auto-width :props="props">
-          <q-icon name="fas fa-signal" size="1.2em">
-            <q-tooltip>Agent Status</q-tooltip>
+        <q-th auto-width :props="props" class="trmm-col-icon">
+          <q-icon name="fas fa-signal" size="14px">
+            <q-tooltip>Sinal do Agente (NATS)</q-tooltip>
           </q-icon>
         </q-th>
       </template>
       <template v-slot:header-cell-needs_reboot="props">
-        <q-th auto-width :props="props">
-          <q-icon name="fas fa-power-off" size="1.2em">
-            <q-tooltip>Reboot</q-tooltip>
+        <q-th auto-width :props="props" class="trmm-col-icon">
+          <q-icon name="fas fa-power-off" size="14px">
+            <q-tooltip>Reinicialização Pendente</q-tooltip>
           </q-icon>
         </q-th>
       </template>
@@ -101,7 +101,7 @@
           <q-menu context-menu class="trmm-popover-menu">
             <AgentActionMenu :agent="props.row" />
           </q-menu>
-          <q-td>
+          <q-td v-if="props.colsMap.smsalert" key="smsalert" :props="props" class="trmm-col-icon">
             <q-checkbox
               v-if="
                 props.row.alert_template &&
@@ -128,7 +128,7 @@
               <q-tooltip>{{ sms_overdue_text }}</q-tooltip>
             </q-checkbox>
           </q-td>
-          <q-td>
+          <q-td v-if="props.colsMap.emailalert" key="emailalert" :props="props" class="trmm-col-icon">
             <q-checkbox
               v-if="
                 props.row.alert_template &&
@@ -155,7 +155,7 @@
               <q-tooltip>{{ email_overdue_text }}</q-tooltip>
             </q-checkbox>
           </q-td>
-          <q-td>
+          <q-td v-if="props.colsMap.dashboardalert" key="dashboardalert" :props="props" class="trmm-col-icon">
             <q-checkbox
               v-if="
                 props.row.alert_template &&
@@ -187,11 +187,11 @@
             </q-checkbox>
           </q-td>
 
-          <q-td key="plat" :props="props">
+          <q-td v-if="props.colsMap.plat" key="plat" :props="props" class="trmm-col-icon">
             <q-icon
               v-if="props.row.plat === 'windows'"
               name="mdi-microsoft-windows"
-              size="sm"
+              size="18px"
               color="primary"
             >
               <q-tooltip>Microsoft Windows</q-tooltip>
@@ -199,7 +199,7 @@
             <q-icon
               v-else-if="props.row.plat === 'linux'"
               name="mdi-linux"
-              size="sm"
+              size="18px"
               color="primary"
             >
               <q-tooltip>Linux</q-tooltip>
@@ -207,93 +207,95 @@
             <q-icon
               v-else-if="props.row.plat === 'darwin'"
               name="mdi-apple"
-              size="sm"
+              size="18px"
               color="primary"
             >
               <q-tooltip>macOS</q-tooltip>
             </q-icon>
           </q-td>
 
-          <q-td key="mon-type" :props="props">
+          <q-td v-if="props.colsMap['mon-type']" key="mon-type" :props="props" class="trmm-col-icon">
             <q-icon
               v-if="props.row.monitoring_type === 'server'"
               name="dns"
-              size="sm"
+              size="18px"
               color="primary"
             >
-              <q-tooltip>Server</q-tooltip>
+              <q-tooltip>Servidor</q-tooltip>
             </q-icon>
-            <q-icon v-else name="computer" size="sm" color="primary">
-              <q-tooltip>Workstation</q-tooltip>
+            <q-icon v-else name="computer" size="18px" color="primary">
+              <q-tooltip>Estação de Trabalho</q-tooltip>
             </q-icon>
           </q-td>
 
-          <q-td key="checks-status" :props="props">
+          <q-td v-if="props.colsMap['checks-status']" key="checks-status" :props="props" class="trmm-col-icon">
             <q-icon
               v-if="props.row.maintenance_mode"
               name="construction"
-              size="1.2em"
+              size="15px"
               :color="dash_positive_color"
             >
-              <q-tooltip>Maintenance Mode Enabled</q-tooltip>
+              <q-tooltip>Modo de Manutenção Ativo</q-tooltip>
             </q-icon>
             <q-icon
               v-else-if="props.row.checks.failing > 0"
               name="fas fa-check-double"
-              size="1.2em"
+              size="14px"
               :color="dash_negative_color"
             >
-              <q-tooltip>Checks failing</q-tooltip>
+              <q-tooltip>Verificações com falha</q-tooltip>
             </q-icon>
             <q-icon
               v-else-if="props.row.checks.warning > 0"
               name="fas fa-check-double"
-              size="1.2em"
+              size="14px"
               :color="dash_warning_color"
             >
-              <q-tooltip>Checks warning</q-tooltip>
+              <q-tooltip>Verificações com aviso</q-tooltip>
             </q-icon>
             <q-icon
               v-else-if="props.row.checks.info > 0"
               name="fas fa-check-double"
-              size="1.2em"
+              size="14px"
               :color="dash_info_color"
             >
-              <q-tooltip>Checks info</q-tooltip>
+              <q-tooltip>Verificações informativas</q-tooltip>
             </q-icon>
             <q-icon
               v-else
               name="fas fa-check-double"
-              size="1.2em"
+              size="14px"
               :color="dash_positive_color"
             >
-              <q-tooltip>Checks passing</q-tooltip>
+              <q-tooltip>Verificações OK</q-tooltip>
             </q-icon>
           </q-td>
 
-          <q-td key="client_name" :props="props">
+          <q-td v-if="props.colsMap.client_name" key="client_name" :props="props">
             <q-badge
               :color="entityBadgeColor(props.row.client_name)"
               text-color="white"
-              class="text-weight-bold q-px-sm"
+              class="text-weight-bold"
+              style="font-size: 11px; padding: 2px 7px"
             >
               {{ props.row.client_name }}
               <q-tooltip>Empresa / Cliente: {{ props.row.client_name }}</q-tooltip>
             </q-badge>
           </q-td>
-          <q-td key="site_name" :props="props">
+          <q-td v-if="props.colsMap.site_name" key="site_name" :props="props">
             <q-badge
               outline
               :color="entityBadgeColor(props.row.site_name)"
-              class="text-weight-bold q-px-sm"
+              class="text-weight-bold"
+              style="font-size: 11px; padding: 2px 7px"
             >
               {{ props.row.site_name }}
               <q-tooltip>Unidade / Filial: {{ props.row.site_name }}</q-tooltip>
             </q-badge>
           </q-td>
-          <q-td key="hostname" :props="props">
-            <div class="row no-wrap items-center" style="gap: 4px">
-              <span>{{ props.row.hostname }}</span>
+          <q-td v-if="props.colsMap.hostname" key="hostname" :props="props">
+            <div class="row no-wrap items-center" style="gap: 5px">
+              <span class="text-weight-medium trmm-hostname-text">{{ props.row.hostname }}</span>
               <q-badge
                 v-if="props.row.mesh_pause_mode === 'permanent' || props.row.mesh_pause_mode === 'temporary'"
                 :color="props.row.mesh_pause_mode === 'permanent' ? 'deep-orange-8' : 'amber-9'"
@@ -306,7 +308,7 @@
                   :name="props.row.mesh_pause_mode === 'permanent' ? 'account_balance' : 'pause_circle_outline'"
                   size="11px"
                 />
-                <span>{{ props.row.mesh_pause_mode === "permanent" ? "Mesh Desativado" : "Mesh Pausado" }}</span>
+                <span>{{ props.row.mesh_pause_mode === "permanent" ? "Mesh Off" : "Pausado" }}</span>
                 <q-tooltip max-width="340px">
                   <b>{{
                     props.row.mesh_pause_mode === "permanent"
@@ -327,7 +329,7 @@
                 outline
                 :color="props.row.mesh_pause_info?.note ? 'orange-4' : 'grey-5'"
                 class="cursor-pointer row no-wrap items-center"
-                style="font-size: 10px; padding: 1px 5px; gap: 3px; max-width: 190px"
+                style="font-size: 10px; padding: 1px 5px; gap: 3px; max-width: 130px"
                 @click.stop="editMeshPauseNote(props.row)"
               >
                 <q-icon name="edit_note" size="12px" />
@@ -346,7 +348,6 @@
                 v-if="domainInfoFor(props.row.agent_id)?.part_of_domain === false"
                 color="amber-9"
                 text-color="white"
-                class="q-ml-xs"
                 style="font-size: 10px; padding: 2px 5px"
               >
                 Fora do AD
@@ -356,8 +357,8 @@
               </q-badge>
             </div>
           </q-td>
-          <q-td key="quick_actions" :props="props">
-            <div class="row no-wrap items-center q-gutter-x-xs">
+          <q-td v-if="props.colsMap.quick_actions" key="quick_actions" :props="props" class="trmm-col-actions">
+            <div class="row no-wrap items-center" style="gap: 2px">
               <q-btn
                 dense
                 flat
@@ -421,80 +422,95 @@
               </q-btn>
             </div>
           </q-td>
-          <q-td key="description" :props="props">{{
-            props.row.description
-          }}</q-td>
-          <q-td key="user" :props="props">
-            <span class="text-italic" v-if="props.row.italic">{{
-              props.row.logged_username
-            }}</span>
-            <span v-else>{{ props.row.logged_username }}</span>
+          <q-td v-if="props.colsMap.description" key="description" :props="props" class="trmm-col-desc">
+            <div class="trmm-desc-cell ellipsis">
+              <span
+                v-if="formatDescription(props.row).isAd"
+                class="trmm-ad-ou-pill"
+              >
+                AD
+              </span>
+              <span>{{ formatDescription(props.row).text }}</span>
+              <q-tooltip v-if="props.row.description" max-width="440px">
+                {{ props.row.description }}
+              </q-tooltip>
+            </div>
           </q-td>
-          <q-td :props="props" key="patchespending">
+          <q-td v-if="props.colsMap.user" key="user" :props="props" class="trmm-col-user">
+            <div class="trmm-user-cell ellipsis">
+              <span class="text-italic" v-if="props.row.italic">{{
+                props.row.logged_username
+              }}</span>
+              <span v-else>{{ props.row.logged_username }}</span>
+              <q-tooltip v-if="props.row.logged_username">{{ props.row.logged_username }}</q-tooltip>
+            </div>
+          </q-td>
+          <q-td v-if="props.colsMap.patchespending" :props="props" key="patchespending" class="trmm-col-icon">
             <q-icon
               v-if="props.row.has_patches_pending"
               name="verified_user"
-              size="1.5em"
+              size="16px"
               color="primary"
             >
-              <q-tooltip>Patches Pending</q-tooltip>
+              <q-tooltip>Patches Pendentes</q-tooltip>
             </q-icon>
           </q-td>
-          <q-td :props="props" key="pendingactions">
+          <q-td v-if="props.colsMap.pendingactions" :props="props" key="pendingactions" class="trmm-col-icon">
             <q-icon
               v-if="props.row.pending_actions_count > 0"
-              @click="showPendingActionsModal(props.row)"
+              @click.stop="showPendingActionsModal(props.row)"
               name="far fa-clock"
-              size="1.4em"
+              size="15px"
               :color="dash_warning_color"
               class="cursor-pointer"
             >
               <q-tooltip
-                >Pending Action Count:
+                >Ações Pendentes:
                 {{ props.row.pending_actions_count }}</q-tooltip
               >
             </q-icon>
           </q-td>
           <!-- needs reboot -->
-          <q-td key="needsreboot">
+          <q-td v-if="props.colsMap.needs_reboot" key="needs_reboot" :props="props" class="trmm-col-icon">
             <q-icon
               v-if="props.row.needs_reboot"
               name="fas fa-power-off"
-              color="primary"
+              size="14px"
+              color="amber-6"
             >
-              <q-tooltip>Reboot required</q-tooltip>
+              <q-tooltip>Reinicialização necessária</q-tooltip>
             </q-icon>
           </q-td>
-          <q-td key="agentstatus">
+          <q-td v-if="props.colsMap.agentstatus" key="agentstatus" :props="props" class="trmm-col-icon">
             <q-icon
               v-if="props.row.status === 'overdue'"
               name="fas fa-signal"
-              size="1.2em"
+              size="15px"
               :color="dash_negative_color"
             >
-              <q-tooltip>Agent overdue</q-tooltip>
+              <q-tooltip>Agente vencido (Overdue)</q-tooltip>
             </q-icon>
             <q-icon
               v-else-if="props.row.status === 'offline'"
               name="fas fa-signal"
-              size="1.2em"
+              size="15px"
               :color="dash_warning_color"
             >
-              <q-tooltip>Agent offline</q-tooltip>
+              <q-tooltip>Agente offline</q-tooltip>
             </q-icon>
             <q-icon
               v-else
               name="fas fa-signal"
-              size="1.2em"
+              size="15px"
               :color="dash_positive_color"
             >
-              <q-tooltip>Agent online</q-tooltip>
+              <q-tooltip>Agente online</q-tooltip>
             </q-icon>
           </q-td>
-          <q-td key="last_seen" :props="props">{{
+          <q-td v-if="props.colsMap.last_seen" key="last_seen" :props="props" class="trmm-col-nowrap">{{
             formatDate(props.row.last_seen)
           }}</q-td>
-          <q-td key="boot_time" :props="props">{{
+          <q-td v-if="props.colsMap.boot_time" key="boot_time" :props="props" class="trmm-col-nowrap">{{
             bootTime(props.row.boot_time)
           }}</q-td>
         </q-tr>
@@ -529,7 +545,7 @@ export default {
   components: {
     AgentActionMenu,
   },
-  props: ["agents", "columns", "search", "visibleColumns"],
+  props: ["agents", "columns", "search", "visibleColumns", "density"],
   inject: ["refreshDashboard"],
   mixins: [mixins],
   data() {
@@ -622,6 +638,40 @@ export default {
     },
     entityBadgeColor(name) {
       return getEntityBadgeColor(name);
+    },
+    formatDescription(row) {
+      const raw = String(row?.description || "").trim();
+      if (!raw) return { isAd: false, text: "" };
+      // Compact raw LDAP AD paths like "AD (domain | OU=Computadores,OU=Agendamento,OU=Unit,DC=...)" -> "Agendamento"
+      const adMatch = raw.match(/^AD\s*\(([^|)]+)\|\s*(.+)\)\s*$/i);
+      if (adMatch) {
+        const dn = adMatch[2];
+        const clientLow = String(row?.client_name || "").trim().toLowerCase();
+        const siteLow = String(row?.site_name || "").trim().toLowerCase();
+        const ous = [];
+        for (const seg of dn.split(",")) {
+          const m = seg.trim().match(/^OU=(.+)$/i);
+          if (!m) continue;
+          const val = m[1].trim();
+          const low = val.toLowerCase();
+          if (
+            !val ||
+            low === "computadores" ||
+            low === "computers" ||
+            low === "workstations" ||
+            low === "estações" ||
+            low === "estacoes" ||
+            low === clientLow ||
+            low === siteLow
+          ) {
+            continue;
+          }
+          ous.push(val);
+        }
+        const label = ous.length > 0 ? ous.slice(0, 2).join(" / ") : adMatch[1].trim();
+        return { isAd: true, text: label };
+      }
+      return { isAd: false, text: raw };
     },
     filterTable(rows, terms, cols, cellValue) {
       const hiddenFields = [
@@ -850,6 +900,112 @@ export default {
     formatDate() {
       return this.$store.getters.formatDate;
     },
+    rowItemSize() {
+      if (this.density === "compact") return 28;
+      if (this.density === "comfortable") return 40;
+      return 34;
+    },
   },
 };
 </script>
+
+<style>
+.trmm-agent-table th,
+.trmm-agent-table td {
+  padding: 4px 8px !important;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.trmm-agent-table th {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.trmm-agent-table .trmm-col-icon {
+  padding-left: 4px !important;
+  padding-right: 4px !important;
+  width: 28px;
+  text-align: center !important;
+}
+
+.trmm-agent-table .trmm-col-actions {
+  padding-left: 4px !important;
+  padding-right: 6px !important;
+  white-space: nowrap;
+}
+
+.trmm-agent-table .trmm-col-desc {
+  max-width: 220px;
+}
+
+.trmm-agent-table .trmm-desc-cell {
+  max-width: 210px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.trmm-agent-table .trmm-ad-ou-pill {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 4px;
+  line-height: 16px;
+  background: rgba(99, 102, 241, 0.22);
+  color: #a5b4fc;
+  border: 1px solid rgba(129, 140, 248, 0.35);
+}
+
+body.body--light .trmm-agent-table .trmm-ad-ou-pill {
+  background: rgba(79, 70, 229, 0.12);
+  color: #4338ca;
+  border-color: rgba(79, 70, 229, 0.28);
+}
+
+.trmm-agent-table .trmm-col-user {
+  max-width: 155px;
+}
+
+.trmm-agent-table .trmm-user-cell {
+  max-width: 145px;
+}
+
+.trmm-agent-table .trmm-col-nowrap {
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.trmm-agent-table .trmm-hostname-text {
+  font-size: 13px;
+  letter-spacing: 0.01em;
+}
+
+/* Density Presets (replaces browser zoom-out!) */
+.trmm-agent-table--compact th,
+.trmm-agent-table--compact td {
+  padding: 2px 6px !important;
+  font-size: 12px !important;
+}
+.trmm-agent-table--compact .trmm-hostname-text {
+  font-size: 12px !important;
+}
+.trmm-agent-table--compact .trmm-col-nowrap {
+  font-size: 11.5px !important;
+}
+
+.trmm-agent-table--comfortable th,
+.trmm-agent-table--comfortable td {
+  padding: 7px 10px !important;
+  font-size: 14px !important;
+}
+.trmm-agent-table--comfortable .trmm-hostname-text {
+  font-size: 14px !important;
+}
+.trmm-agent-table--comfortable .trmm-col-nowrap {
+  font-size: 13px !important;
+}
+</style>

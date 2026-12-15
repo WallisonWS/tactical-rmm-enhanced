@@ -1,8 +1,8 @@
 <template>
-  <div class="q-pb-sm">
-    <q-bar>
+  <div>
+    <q-bar style="min-height: 30px; height: 30px; padding: 0 6px">
       <q-btn-group flat>
-        <q-btn size="md" dense no-caps flat :label="t('filebar.file')">
+        <q-btn size="sm" dense no-caps flat class="q-px-xs" style="font-size: 12.5px" :label="t('filebar.file')">
           <q-menu>
             <q-list dense style="min-width: 100px">
               <q-item clickable>
@@ -32,7 +32,7 @@
           </q-menu>
         </q-btn>
         <!-- view -->
-        <q-btn size="md" dense no-caps flat :label="t('filebar.view')">
+        <q-btn size="sm" dense no-caps flat class="q-px-xs" style="font-size: 12.5px" :label="t('filebar.view')">
           <q-menu auto-close>
             <q-list dense style="min-width: 100px">
               <q-item clickable v-close-popup @click="showPendingActions">
@@ -42,7 +42,7 @@
           </q-menu>
         </q-btn>
         <!-- agents -->
-        <q-btn size="md" dense no-caps flat :label="t('filebar.agents')">
+        <q-btn size="sm" dense no-caps flat class="q-px-xs" style="font-size: 12.5px" :label="t('filebar.agents')">
           <q-menu auto-close>
             <q-list dense style="min-width: 100px">
               <q-item clickable v-close-popup @click="showInstallAgent = true">
@@ -72,7 +72,7 @@
         </q-btn>
 
         <!-- settings -->
-        <q-btn size="md" dense no-caps flat :label="t('filebar.settings')">
+        <q-btn size="sm" dense no-caps flat class="q-px-xs" style="font-size: 12.5px" :label="t('filebar.settings')">
           <q-menu auto-close>
             <q-list dense style="min-width: 100px">
               <!-- clients manager -->
@@ -120,7 +120,7 @@
           </q-menu>
         </q-btn>
         <!-- tools -->
-        <q-btn size="md" dense no-caps flat :label="t('filebar.tools')">
+        <q-btn size="sm" dense no-caps flat class="q-px-xs" style="font-size: 12.5px" :label="t('filebar.tools')">
           <q-menu auto-close>
             <q-list dense style="min-width: 240px">
               <q-item
@@ -170,7 +170,7 @@
           </q-menu>
         </q-btn>
         <!-- reports -->
-        <q-btn size="md" dense no-caps flat :label="t('filebar.reporting')">
+        <q-btn size="sm" dense no-caps flat class="q-px-xs" style="font-size: 12.5px" :label="t('filebar.reporting')">
           <q-menu auto-close class="trmm-popover-menu" :offset="[0, 4]">
             <div class="trmm-reports-menu">
               <div
@@ -335,7 +335,7 @@
           </q-menu>
         </q-btn>
         <!-- help -->
-        <q-btn v-if="!hosted" size="md" dense no-caps flat :label="t('filebar.help')">
+        <q-btn v-if="!hosted" size="sm" dense no-caps flat class="q-px-xs" style="font-size: 12.5px" :label="t('filebar.help')">
           <q-menu auto-close>
             <q-list dense style="min-width: 100px">
               <q-item clickable v-close-popup @click="openHelp('docs')">

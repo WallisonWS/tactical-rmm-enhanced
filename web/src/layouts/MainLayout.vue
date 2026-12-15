@@ -42,7 +42,7 @@
           @click="$store.dispatch('reload')"
         />
       </q-banner>
-      <q-toolbar>
+      <q-toolbar style="min-height: 44px; padding: 0 8px">
         <q-btn
           dense
           flat
@@ -59,8 +59,8 @@
         >
           <q-tooltip>{{ t("nav.backToDashboard") }}</q-tooltip>
         </q-btn>
-        <q-toolbar-title>
-          Suporte CRD<span class="text-overline q-ml-sm"
+        <q-toolbar-title class="ellipsis" style="min-width: 0; font-size: 16px">
+          Suporte CRD<span class="text-overline q-ml-xs"
             >v{{ currentTRMMVersion }}</span
           >
           <!-- update check -->
@@ -113,8 +113,8 @@
           <q-tooltip :delay="350">Central CLI da Frota &amp; Terminal do Servidor</q-tooltip>
         </q-btn>
         <!-- Devices Chip -->
-        <q-chip class="cursor-pointer" data-no-translate="true">
-          <q-avatar size="md" icon="devices" color="primary" />
+        <q-chip dense class="cursor-pointer q-mr-xs" data-no-translate="true">
+          <q-avatar size="24px" icon="devices" color="primary" />
           <q-tooltip :delay="600" anchor="top middle" self="top middle"
             >{{ t("nav.agentCount") }}</q-tooltip
           >
@@ -175,7 +175,7 @@
 
         <AlertsIcon />
 
-        <q-btn-dropdown flat no-caps stretch :label="displayName || ''">
+        <q-btn-dropdown flat dense no-caps stretch class="q-px-xs" :label="displayName || ''">
           <q-list>
             <q-item
               clickable

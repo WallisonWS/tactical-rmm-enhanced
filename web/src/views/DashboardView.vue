@@ -1,5 +1,5 @@
 <template>
-  <q-page class="column no-wrap overflow-hidden" style="height: calc(100vh - 50px)">
+  <q-page class="column no-wrap overflow-hidden" style="height: calc(100vh - 44px)">
     <FileBar style="flex: 0 0 auto" />
     <ExecutiveKPIBar v-if="showKpiBar" style="flex: 0 0 auto" />
     <q-splitter
@@ -278,308 +278,68 @@
           emit-immediately
         >
           <template v-slot:before>
-            <div class="row items-center wrap q-px-xs q-py-xs q-gutter-xs" style="flex: 0 0 auto">
-              <!-- Sidebar Toggle Button -->
-              <q-btn
-                dense
-                flat
-                round
-                size="sm"
-                :icon="clientTreeSplitter > 2 ? 'menu_open' : 'menu'"
-                color="primary"
-                @click="toggleClientSidebar"
-              >
-                <q-tooltip>{{ t("dash.toggleSidebar") }}</q-tooltip>
-              </q-btn>
+            <div class="trmm-dash-toolbar column no-wrap" style="flex: 0 0 auto">
+              <!-- Row 1: Navigation Tabs + Search + Filter + View/Columns -->
+              <div class="row items-center justify-between wrap q-px-xs q-pt-xs q-pb-xs" style="gap: 6px">
+                <div class="row items-center no-wrap" style="gap: 4px; min-width: 0">
+                  <!-- Sidebar Toggle Button -->
+                  <q-btn
+                    dense
+                    flat
+                    round
+                    size="sm"
+                    :icon="clientTreeSplitter > 2 ? 'menu_open' : 'menu'"
+                    color="primary"
+                    @click="toggleClientSidebar"
+                  >
+                    <q-tooltip>{{ t("dash.toggleSidebar") }}</q-tooltip>
+                  </q-btn>
 
-              <q-tabs
-                v-model="tab"
-                dense
-                no-caps
-                inline-label
-                class="text-grey"
-                active-color="primary"
-                indicator-color="primary"
-                align="left"
-                narrow-indicator
-              >
-                <q-tab
-                  name="server"
-                  icon="fas fa-server"
-                  :label="`${t('nav.servers')} (${serverTabCount})`"
-                />
-                <q-tab
-                  name="workstation"
-                  icon="computer"
-                  :label="`${t('nav.workstations')} (${workstationTabCount})`"
-                />
-                <q-tab
-                  name="mixed"
-                  :label="`${t('dash.mixed')} (${agents.length})`"
-                />
-              </q-tabs>
+                  <q-tabs
+                    v-model="tab"
+                    dense
+                    no-caps
+                    inline-label
+                    class="text-grey trmm-compact-tabs"
+                    active-color="primary"
+                    indicator-color="primary"
+                    align="left"
+                    narrow-indicator
+                  >
+                    <q-tab
+                      name="server"
+                      icon="fas fa-server"
+                      :label="`${t('nav.servers')} (${serverTabCount})`"
+                    />
+                    <q-tab
+                      name="workstation"
+                      icon="computer"
+                      :label="`${t('nav.workstations')} (${workstationTabCount})`"
+                    />
+                    <q-tab
+                      name="mixed"
+                      :label="`${t('dash.mixed')} (${agents.length})`"
+                    />
+                  </q-tabs>
+                </div>
 
-              <!-- 1-Click Quick Filter Pills & Enterprise Actions -->
-              <div class="row items-center wrap trmm-toolbar-group">
-                <!-- Filter Pills -->
-                <q-btn
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-filter-pill"
-                  :class="{ 'trmm-filter-pill--active-primary': !hasAnyTokenFilter }"
-                  @click="clearFilter"
-                >
-                  <q-icon name="grid_view" size="15px" class="q-mr-xs" :color="!hasAnyTokenFilter ? 'white' : 'primary'" />
-                  <span>{{ t("dash.quickAll") }}</span>
-                  <span class="trmm-pill-count">{{ filteredAgents.length }}</span>
-                </q-btn>
+                <!-- Right Controls: Search + Advanced Filters + Visualização/Colunas -->
+                <div class="row items-center no-wrap" style="gap: 6px; margin-left: auto; max-width: 100%">
+                  <q-input
+                    v-model="search"
+                    class="trmm-search-input"
+                    placeholder="Pesquisar PC, usuário, IP..."
+                    dense
+                    outlined
+                    clearable
+                    @clear="search = ''"
+                  >
+                    <template v-slot:prepend>
+                      <q-icon name="search" color="primary" size="18px" />
+                    </template>
+                  </q-input>
 
-                <q-btn
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-filter-pill"
-                  :class="{ 'trmm-filter-pill--active-positive': hasToken('is:online') }"
-                  @click="setQuickFilter('is:online')"
-                >
-                  <span class="trmm-status-dot trmm-status-dot--online q-mr-xs" />
-                  <span>{{ t("dash.quickOnline") }}</span>
-                  <span class="trmm-pill-count">{{ onlineCount }}</span>
-                  <q-tooltip>Máquinas conectadas e respondendo em tempo real</q-tooltip>
-                </q-btn>
-
-                <q-btn
-                  v-if="offlineOnlyCount > 0"
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-filter-pill"
-                  :class="{ 'trmm-filter-pill--active-warning': hasToken('is:offline') }"
-                  @click="setQuickFilter('is:offline')"
-                >
-                  <q-icon name="cloud_off" size="15px" class="q-mr-xs" :color="hasToken('is:offline') ? 'black' : 'amber-5'" />
-                  <span>{{ t("dash.quickOffline") }}</span>
-                  <span class="trmm-pill-count">{{ offlineOnlyCount }}</span>
-                </q-btn>
-
-                <q-btn
-                  v-if="overdueOnlyCount > 0"
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-filter-pill"
-                  :class="{ 'trmm-filter-pill--active-negative': hasToken('is:overdue') }"
-                  @click="setQuickFilter('is:overdue')"
-                >
-                  <q-icon name="schedule" size="15px" class="q-mr-xs" :color="hasToken('is:overdue') ? 'white' : 'deep-orange-4'" />
-                  <span>{{ t("dash.overdue") }}</span>
-                  <span class="trmm-pill-count">{{ overdueOnlyCount }}</span>
-                  <q-tooltip>Máquinas que passaram do tempo de check-in (Overdue)</q-tooltip>
-                </q-btn>
-
-                <q-btn
-                  v-if="offlineOrOverdueCount > 0"
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-filter-pill"
-                  :class="{ 'trmm-filter-pill--active-negative': hasToken('is:disconnected') }"
-                  @click="setQuickFilter('is:disconnected')"
-                >
-                  <q-icon name="wifi_off" size="15px" class="q-mr-xs" :color="hasToken('is:disconnected') ? 'white' : 'orange-4'" />
-                  <span>Desconectados</span>
-                  <span class="trmm-pill-count">{{ offlineOrOverdueCount }}</span>
-                  <q-tooltip>Mostra todos Offline ({{ offlineOnlyCount }}) + Vencidos ({{ overdueOnlyCount }}) juntos</q-tooltip>
-                </q-btn>
-
-                <q-btn
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-filter-pill"
-                  :class="{ 'trmm-filter-pill--active-amber': hasToken('is:meshdisabled') }"
-                  @click="setQuickFilter('is:meshdisabled')"
-                >
-                  <q-icon
-                    name="account_balance"
-                    size="15px"
-                    class="q-mr-xs"
-                    :color="hasToken('is:meshdisabled') ? 'white' : meshDisabledCount > 0 ? 'deep-orange-4' : 'grey-5'"
-                  />
-                  <span>Mesh Desativado</span>
-                  <span class="trmm-pill-count">{{ meshDisabledCount }}</span>
-                  <q-tooltip max-width="320px">
-                    <b>Categoria: Mesh Desativado (Modo Banco)</b><br />
-                    Permanente: <b>{{ meshPermanentCount }}</b> &bull; Temporário: <b>{{ meshTempCount }}</b><br />
-                    Clique para filtrar e ver/editar a nota da equipe de TI.
-                  </q-tooltip>
-                </q-btn>
-
-                <q-btn
-                  v-if="failingChecksCount > 0"
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-filter-pill"
-                  :class="{ 'trmm-filter-pill--active-negative': hasToken('is:checksfailing') }"
-                  @click="setQuickFilter('is:checksfailing')"
-                >
-                  <q-icon name="error_outline" size="15px" class="q-mr-xs" :color="hasToken('is:checksfailing') ? 'white' : 'red-4'" />
-                  <span>{{ t("dash.quickFailing") }}</span>
-                  <span class="trmm-pill-count">{{ failingChecksCount }}</span>
-                </q-btn>
-
-                <q-btn
-                  v-if="rebootNeededCount > 0"
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-filter-pill"
-                  :class="{ 'trmm-filter-pill--active-warning': hasToken('is:rebootneeded') }"
-                  @click="setQuickFilter('is:rebootneeded')"
-                >
-                  <q-icon name="restart_alt" size="15px" class="q-mr-xs" :color="hasToken('is:rebootneeded') ? 'black' : 'orange-4'" />
-                  <span>{{ t("dash.quickReboot") }}</span>
-                  <span class="trmm-pill-count">{{ rebootNeededCount }}</span>
-                </q-btn>
-
-                <q-btn
-                  v-if="outsideAdCount > 0"
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-filter-pill"
-                  :class="{ 'trmm-filter-pill--active-amber': hasToken('is:outsidead') }"
-                  @click="setQuickFilter('is:outsidead')"
-                >
-                  <q-icon name="domain_disabled" size="15px" class="q-mr-xs" :color="hasToken('is:outsidead') ? 'white' : 'amber-5'" />
-                  <span>Fora do AD</span>
-                  <span class="trmm-pill-count">{{ outsideAdCount }}</span>
-                </q-btn>
-
-                <q-btn
-                  v-if="linuxCount > 0"
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-filter-pill"
-                  :class="{ 'trmm-filter-pill--active-primary': hasToken('is:linux') }"
-                  @click="setQuickFilter('is:linux')"
-                >
-                  <q-icon name="terminal" size="15px" class="q-mr-xs" :color="hasToken('is:linux') ? 'white' : 'light-blue-4'" />
-                  <span>Linux</span>
-                  <span class="trmm-pill-count">{{ linuxCount }}</span>
-                </q-btn>
-
-                <q-btn
-                  v-if="darwinCount > 0"
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-filter-pill"
-                  :class="{ 'trmm-filter-pill--active-primary': hasToken('is:darwin') }"
-                  @click="setQuickFilter('is:darwin')"
-                >
-                  <q-icon name="laptop_mac" size="15px" class="q-mr-xs" :color="hasToken('is:darwin') ? 'white' : 'blue-grey-3'" />
-                  <span>macOS</span>
-                  <span class="trmm-pill-count">{{ darwinCount }}</span>
-                </q-btn>
-
-                <q-separator vertical inset class="q-mx-xs" style="height: 20px; align-self: center" />
-
-                <!-- Enterprise Action Buttons -->
-                <q-btn
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-action-btn trmm-action-btn--sync"
-                  @click="runFullFleetSync"
-                >
-                  <q-icon name="autorenew" size="16px" class="q-mr-xs" />
-                  <span>Sincronizar</span>
-                  <q-tooltip>
-                    Verifica todos os agentes offline/vencidos via NATS em tempo real, remove duplicatas e atualiza todos os contadores
-                  </q-tooltip>
-                </q-btn>
-
-                <q-btn
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-action-btn trmm-action-btn--shield"
-                  @click="showFleetAccessShieldModal = true"
-                >
-                  <q-icon name="verified_user" size="16px" class="q-mr-xs" />
-                  <span>Blindar Sinal</span>
-                  <span v-if="overdueOnlyCount > 0" class="trmm-pill-count q-ml-xs" style="background: rgba(239,68,68,0.85); color: #fff">
-                    {{ overdueOnlyCount }}
-                  </span>
-                  <q-tooltip>
-                    Diagnostica bloqueios de Mesh/NATS, recupera máquinas vermelhas (Overdue) via Rede AD e instala Watchdog HA 5 min em toda a frota
-                  </q-tooltip>
-                </q-btn>
-
-                <q-btn
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-action-btn trmm-action-btn--ad"
-                  @click="showADDirectoryAuditModal = true"
-                >
-                  <q-icon name="hub" size="16px" class="q-mr-xs" />
-                  <span>Auditoria AD</span>
-                  <q-tooltip>
-                    Consulta o Active Directory e mostra computadores faltantes no Tactical RMM com Push Remoto em 1 clique
-                  </q-tooltip>
-                </q-btn>
-
-                <q-btn
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-action-btn trmm-action-btn--inventory"
-                  @click="showInventoryManagerModal = true"
-                >
-                  <q-icon name="inventory_2" size="16px" class="q-mr-xs" />
-                  <span>Inventário &amp; Patrimônio</span>
-                  <q-tooltip>
-                    Gerencia Nº de Patrimônio, Ativos e Passivos de Rede, Equipamentos Clínicos, importação CSV e exportação Excel/PDF por unidade
-                  </q-tooltip>
-                </q-btn>
-
-                <q-btn
-                  dense
-                  no-caps
-                  unelevated
-                  class="trmm-action-btn trmm-action-btn--reports"
-                  @click="showFleetReportsModal = true"
-                >
-                  <q-icon name="assessment" size="16px" class="q-mr-xs" />
-                  <span>Relatórios</span>
-                  <q-tooltip>
-                    Abre a Central de Relatórios Corporativos (AD, Patches, Offline e Exportação Excel/PDF)
-                  </q-tooltip>
-                </q-btn>
-              </div>
-
-              <q-space />
-
-              <!-- Search & Synced Advanced Filter Control -->
-              <q-input
-                v-model="search"
-                style="min-width: 240px; width: 290px"
-                label="Pesquisar PC, usuário, IP..."
-                dense
-                outlined
-                clearable
-                @clear="search = ''"
-                class="q-pr-xs"
-              >
-                <template v-slot:prepend>
-                  <q-icon name="search" color="primary" />
-                </template>
-                <template v-slot:after>
+                  <!-- Advanced Filters Popover -->
                   <q-btn
                     round
                     dense
@@ -927,8 +687,430 @@
                       </div>
                     </q-menu>
                   </q-btn>
-                </template>
-              </q-input>
+
+                  <!-- View Density & Column Chooser Popover (Eliminates browser zoom!) -->
+                  <q-btn
+                    round
+                    dense
+                    flat
+                    icon="view_column"
+                    color="grey-4"
+                    class="trmm-filter-trigger"
+                  >
+                    <q-tooltip>Visualização, Densidade e Colunas (sem precisar dar zoom)</q-tooltip>
+                    <q-menu
+                      anchor="bottom end"
+                      self="top end"
+                      :offset="[0, 8]"
+                      class="trmm-popover-menu"
+                    >
+                      <div class="trmm-filter-panel column no-wrap" style="width: 310px">
+                        <div
+                          class="trmm-filter-header row items-center justify-between no-wrap q-px-md q-py-sm"
+                          :class="$q.dark.isActive ? 'trmm-filter-header--dark' : 'trmm-filter-header--light'"
+                        >
+                          <div class="row items-center no-wrap" style="gap: 8px">
+                            <div class="trmm-filter-hdr-icon">
+                              <q-icon name="view_column" size="16px" />
+                            </div>
+                            <span class="text-subtitle2 text-weight-bold">Visualização da Tabela</span>
+                          </div>
+                          <q-btn dense flat round size="xs" icon="close" color="grey-5" v-close-popup />
+                        </div>
+
+                        <div class="trmm-filter-body trmm-menu-scroll q-pa-sm q-gutter-y-sm">
+                          <!-- Density / Font Scale -->
+                          <div
+                            class="trmm-filter-group q-pa-xs"
+                            :class="$q.dark.isActive ? 'trmm-filter-group--dark' : 'trmm-filter-group--light'"
+                          >
+                            <div class="trmm-filter-group-title row items-center q-px-xs q-pt-xs q-pb-xs">
+                              <q-icon name="format_size" size="15px" color="light-blue-4" class="q-mr-xs" />
+                              <span>Tamanho / Conforto Visual (100% Zoom)</span>
+                            </div>
+                            <div class="trmm-filter-seg-row q-px-xs q-pb-xs">
+                              <q-btn
+                                dense
+                                no-caps
+                                unelevated
+                                class="trmm-filter-seg-btn"
+                                :class="{ 'trmm-filter-seg-btn--active': tableDensity === 'compact' }"
+                                label="Compacto"
+                                @click="setTableDensity('compact')"
+                              />
+                              <q-btn
+                                dense
+                                no-caps
+                                unelevated
+                                class="trmm-filter-seg-btn"
+                                :class="{ 'trmm-filter-seg-btn--active': tableDensity === 'normal' }"
+                                label="Padrão"
+                                @click="setTableDensity('normal')"
+                              />
+                              <q-btn
+                                dense
+                                no-caps
+                                unelevated
+                                class="trmm-filter-seg-btn"
+                                :class="{ 'trmm-filter-seg-btn--active': tableDensity === 'comfortable' }"
+                                label="Grande"
+                                @click="setTableDensity('comfortable')"
+                              />
+                            </div>
+                          </div>
+
+                          <!-- Optional Columns -->
+                          <div
+                            class="trmm-filter-group q-pa-xs"
+                            :class="$q.dark.isActive ? 'trmm-filter-group--dark' : 'trmm-filter-group--light'"
+                          >
+                            <div class="trmm-filter-group-title row items-center q-px-xs q-pt-xs q-pb-xs">
+                              <q-icon name="table_chart" size="15px" color="teal-4" class="q-mr-xs" />
+                              <span>Colunas Opcionais</span>
+                            </div>
+                            <q-list dense>
+                              <q-item tag="label" clickable v-ripple class="trmm-filter-row">
+                                <q-item-section side class="q-pr-xs">
+                                  <q-checkbox dense size="sm" v-model="colPrefs.description" @update:model-value="saveColPrefs" />
+                                </q-item-section>
+                                <q-item-section>
+                                  <q-item-label class="text-body2">Descrição / Setor AD</q-item-label>
+                                </q-item-section>
+                              </q-item>
+                              <q-item tag="label" clickable v-ripple class="trmm-filter-row">
+                                <q-item-section side class="q-pr-xs">
+                                  <q-checkbox dense size="sm" v-model="colPrefs.boot_time" @update:model-value="saveColPrefs" />
+                                </q-item-section>
+                                <q-item-section>
+                                  <q-item-label class="text-body2">Tempo Ligado / Boot</q-item-label>
+                                </q-item-section>
+                              </q-item>
+                              <q-item tag="label" clickable v-ripple class="trmm-filter-row">
+                                <q-item-section side class="q-pr-xs">
+                                  <q-checkbox dense size="sm" v-model="colPrefs.patchespending" @update:model-value="saveColPrefs" />
+                                </q-item-section>
+                                <q-item-section>
+                                  <q-item-label class="text-body2">Patches Pendentes</q-item-label>
+                                </q-item-section>
+                              </q-item>
+                              <q-item tag="label" clickable v-ripple class="trmm-filter-row">
+                                <q-item-section side class="q-pr-xs">
+                                  <q-checkbox dense size="sm" v-model="colPrefs.needs_reboot" @update:model-value="saveColPrefs" />
+                                </q-item-section>
+                                <q-item-section>
+                                  <q-item-label class="text-body2">Ícone de Reinício</q-item-label>
+                                </q-item-section>
+                              </q-item>
+                              <q-item tag="label" clickable v-ripple class="trmm-filter-row">
+                                <q-item-section side class="q-pr-xs">
+                                  <q-checkbox dense size="sm" v-model="colPrefs.alwaysClientSite" @update:model-value="saveColPrefs" />
+                                </q-item-section>
+                                <q-item-section>
+                                  <q-item-label class="text-body2">Sempre mostrar Cliente / Unidade</q-item-label>
+                                  <q-item-label caption>Por padrão exibe só em "Todos os Clientes"</q-item-label>
+                                </q-item-section>
+                              </q-item>
+                              <q-item tag="label" clickable v-ripple class="trmm-filter-row">
+                                <q-item-section side class="q-pr-xs">
+                                  <q-checkbox dense size="sm" v-model="colPrefs.mon_type" @update:model-value="saveColPrefs" />
+                                </q-item-section>
+                                <q-item-section>
+                                  <q-item-label class="text-body2">Ícone Tipo (Servidor / PC)</q-item-label>
+                                </q-item-section>
+                              </q-item>
+                              <q-item tag="label" clickable v-ripple class="trmm-filter-row">
+                                <q-item-section side class="q-pr-xs">
+                                  <q-checkbox dense size="sm" v-model="colPrefs.pendingactions" @update:model-value="saveColPrefs" />
+                                </q-item-section>
+                                <q-item-section>
+                                  <q-item-label class="text-body2">Ações Pendentes</q-item-label>
+                                </q-item-section>
+                              </q-item>
+                              <q-item tag="label" clickable v-ripple class="trmm-filter-row">
+                                <q-item-section side class="q-pr-xs">
+                                  <q-checkbox dense size="sm" v-model="colPrefs.alerts" @update:model-value="saveColPrefs" />
+                                </q-item-section>
+                                <q-item-section>
+                                  <q-item-label class="text-body2">Checkboxes de Alerta (SMS/E-mail/Painel)</q-item-label>
+                                </q-item-section>
+                              </q-item>
+                            </q-list>
+                          </div>
+                        </div>
+
+                        <div class="trmm-filter-footer row items-center justify-between q-px-sm q-py-xs">
+                          <q-btn
+                            dense
+                            flat
+                            no-caps
+                            size="sm"
+                            icon="restart_alt"
+                            color="grey-5"
+                            label="Restaurar padrão"
+                            @click="resetViewPrefs"
+                          />
+                          <q-btn
+                            dense
+                            unelevated
+                            no-caps
+                            size="sm"
+                            color="primary"
+                            label="Fechar"
+                            class="q-px-md"
+                            style="border-radius: 7px"
+                            v-close-popup
+                          />
+                        </div>
+                      </div>
+                    </q-menu>
+                  </q-btn>
+                </div>
+              </div>
+
+              <!-- Row 2: Compact Status Filter Pills (left) + Enterprise Action Buttons (right) -->
+              <div class="row items-center justify-between wrap q-px-xs q-pb-xs" style="gap: 6px">
+                <div class="row items-center wrap trmm-toolbar-group">
+                  <q-btn
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-filter-pill"
+                    :class="{ 'trmm-filter-pill--active-primary': !hasAnyTokenFilter }"
+                    @click="clearFilter"
+                  >
+                    <q-icon name="grid_view" size="14px" class="q-mr-xs" :color="!hasAnyTokenFilter ? 'white' : 'primary'" />
+                    <span>{{ t("dash.quickAll") }}</span>
+                    <span class="trmm-pill-count">{{ filteredAgents.length }}</span>
+                  </q-btn>
+
+                  <q-btn
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-filter-pill"
+                    :class="{ 'trmm-filter-pill--active-positive': hasToken('is:online') }"
+                    @click="setQuickFilter('is:online')"
+                  >
+                    <span class="trmm-status-dot trmm-status-dot--online q-mr-xs" />
+                    <span>{{ t("dash.quickOnline") }}</span>
+                    <span class="trmm-pill-count">{{ onlineCount }}</span>
+                    <q-tooltip>Máquinas conectadas e respondendo em tempo real</q-tooltip>
+                  </q-btn>
+
+                  <q-btn
+                    v-if="offlineOnlyCount > 0"
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-filter-pill"
+                    :class="{ 'trmm-filter-pill--active-warning': hasToken('is:offline') }"
+                    @click="setQuickFilter('is:offline')"
+                  >
+                    <q-icon name="cloud_off" size="14px" class="q-mr-xs" :color="hasToken('is:offline') ? 'black' : 'amber-5'" />
+                    <span>{{ t("dash.quickOffline") }}</span>
+                    <span class="trmm-pill-count">{{ offlineOnlyCount }}</span>
+                  </q-btn>
+
+                  <q-btn
+                    v-if="overdueOnlyCount > 0"
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-filter-pill"
+                    :class="{ 'trmm-filter-pill--active-negative': hasToken('is:overdue') }"
+                    @click="setQuickFilter('is:overdue')"
+                  >
+                    <q-icon name="schedule" size="14px" class="q-mr-xs" :color="hasToken('is:overdue') ? 'white' : 'deep-orange-4'" />
+                    <span>{{ t("dash.overdue") }}</span>
+                    <span class="trmm-pill-count">{{ overdueOnlyCount }}</span>
+                    <q-tooltip>Máquinas que passaram do tempo de check-in (Overdue)</q-tooltip>
+                  </q-btn>
+
+                  <q-btn
+                    v-if="offlineOrOverdueCount > 0"
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-filter-pill"
+                    :class="{ 'trmm-filter-pill--active-negative': hasToken('is:disconnected') }"
+                    @click="setQuickFilter('is:disconnected')"
+                  >
+                    <q-icon name="wifi_off" size="14px" class="q-mr-xs" :color="hasToken('is:disconnected') ? 'white' : 'orange-4'" />
+                    <span>Desconectados</span>
+                    <span class="trmm-pill-count">{{ offlineOrOverdueCount }}</span>
+                    <q-tooltip>Mostra todos Offline ({{ offlineOnlyCount }}) + Vencidos ({{ overdueOnlyCount }}) juntos</q-tooltip>
+                  </q-btn>
+
+                  <q-btn
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-filter-pill"
+                    :class="{ 'trmm-filter-pill--active-amber': hasToken('is:meshdisabled') }"
+                    @click="setQuickFilter('is:meshdisabled')"
+                  >
+                    <q-icon
+                      name="account_balance"
+                      size="14px"
+                      class="q-mr-xs"
+                      :color="hasToken('is:meshdisabled') ? 'white' : meshDisabledCount > 0 ? 'deep-orange-4' : 'grey-5'"
+                    />
+                    <span>Mesh Desativado</span>
+                    <span class="trmm-pill-count">{{ meshDisabledCount }}</span>
+                    <q-tooltip max-width="320px">
+                      <b>Categoria: Mesh Desativado (Modo Banco)</b><br />
+                      Permanente: <b>{{ meshPermanentCount }}</b> &bull; Temporário: <b>{{ meshTempCount }}</b><br />
+                      Clique para filtrar e ver/editar a nota da equipe de TI.
+                    </q-tooltip>
+                  </q-btn>
+
+                  <q-btn
+                    v-if="failingChecksCount > 0"
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-filter-pill"
+                    :class="{ 'trmm-filter-pill--active-negative': hasToken('is:checksfailing') }"
+                    @click="setQuickFilter('is:checksfailing')"
+                  >
+                    <q-icon name="error_outline" size="14px" class="q-mr-xs" :color="hasToken('is:checksfailing') ? 'white' : 'red-4'" />
+                    <span>{{ t("dash.quickFailing") }}</span>
+                    <span class="trmm-pill-count">{{ failingChecksCount }}</span>
+                  </q-btn>
+
+                  <q-btn
+                    v-if="rebootNeededCount > 0"
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-filter-pill"
+                    :class="{ 'trmm-filter-pill--active-warning': hasToken('is:rebootneeded') }"
+                    @click="setQuickFilter('is:rebootneeded')"
+                  >
+                    <q-icon name="restart_alt" size="14px" class="q-mr-xs" :color="hasToken('is:rebootneeded') ? 'black' : 'orange-4'" />
+                    <span>{{ t("dash.quickReboot") }}</span>
+                    <span class="trmm-pill-count">{{ rebootNeededCount }}</span>
+                  </q-btn>
+
+                  <q-btn
+                    v-if="outsideAdCount > 0"
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-filter-pill"
+                    :class="{ 'trmm-filter-pill--active-amber': hasToken('is:outsidead') }"
+                    @click="setQuickFilter('is:outsidead')"
+                  >
+                    <q-icon name="domain_disabled" size="14px" class="q-mr-xs" :color="hasToken('is:outsidead') ? 'white' : 'amber-5'" />
+                    <span>Fora do AD</span>
+                    <span class="trmm-pill-count">{{ outsideAdCount }}</span>
+                  </q-btn>
+
+                  <q-btn
+                    v-if="linuxCount > 0"
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-filter-pill"
+                    :class="{ 'trmm-filter-pill--active-primary': hasToken('is:linux') }"
+                    @click="setQuickFilter('is:linux')"
+                  >
+                    <q-icon name="terminal" size="14px" class="q-mr-xs" :color="hasToken('is:linux') ? 'white' : 'light-blue-4'" />
+                    <span>Linux</span>
+                    <span class="trmm-pill-count">{{ linuxCount }}</span>
+                  </q-btn>
+
+                  <q-btn
+                    v-if="darwinCount > 0"
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-filter-pill"
+                    :class="{ 'trmm-filter-pill--active-primary': hasToken('is:darwin') }"
+                    @click="setQuickFilter('is:darwin')"
+                  >
+                    <q-icon name="laptop_mac" size="14px" class="q-mr-xs" :color="hasToken('is:darwin') ? 'white' : 'blue-grey-3'" />
+                    <span>macOS</span>
+                    <span class="trmm-pill-count">{{ darwinCount }}</span>
+                  </q-btn>
+                </div>
+
+                <!-- Enterprise Action Buttons -->
+                <div class="row items-center wrap trmm-toolbar-group" style="margin-left: auto">
+                  <q-btn
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-action-btn trmm-action-btn--sync"
+                    @click="runFullFleetSync"
+                  >
+                    <q-icon name="autorenew" size="15px" class="q-mr-xs" />
+                    <span>Sincronizar</span>
+                    <q-tooltip>
+                      Verifica todos os agentes offline/vencidos via NATS em tempo real, remove duplicatas e atualiza todos os contadores
+                    </q-tooltip>
+                  </q-btn>
+
+                  <q-btn
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-action-btn trmm-action-btn--shield"
+                    @click="showFleetAccessShieldModal = true"
+                  >
+                    <q-icon name="verified_user" size="15px" class="q-mr-xs" />
+                    <span>Blindar Sinal</span>
+                    <span v-if="overdueOnlyCount > 0" class="trmm-pill-count q-ml-xs" style="background: rgba(239,68,68,0.85); color: #fff">
+                      {{ overdueOnlyCount }}
+                    </span>
+                    <q-tooltip>
+                      Diagnostica bloqueios de Mesh/NATS, recupera máquinas vermelhas (Overdue) via Rede AD e instala Watchdog HA 5 min em toda a frota
+                    </q-tooltip>
+                  </q-btn>
+
+                  <q-btn
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-action-btn trmm-action-btn--ad"
+                    @click="showADDirectoryAuditModal = true"
+                  >
+                    <q-icon name="hub" size="15px" class="q-mr-xs" />
+                    <span>Auditoria AD</span>
+                    <q-tooltip>
+                      Consulta o Active Directory e mostra computadores faltantes no Tactical RMM com Push Remoto em 1 clique
+                    </q-tooltip>
+                  </q-btn>
+
+                  <q-btn
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-action-btn trmm-action-btn--inventory"
+                    @click="showInventoryManagerModal = true"
+                  >
+                    <q-icon name="inventory_2" size="15px" class="q-mr-xs" />
+                    <span>Inventário</span>
+                    <q-tooltip>
+                      Inventário &amp; Patrimônio — gerencia Nº de Patrimônio, Ativos e Passivos de Rede, Equipamentos Clínicos, importação CSV e exportação Excel/PDF por unidade
+                    </q-tooltip>
+                  </q-btn>
+
+                  <q-btn
+                    dense
+                    no-caps
+                    unelevated
+                    class="trmm-action-btn trmm-action-btn--reports"
+                    @click="showFleetReportsModal = true"
+                  >
+                    <q-icon name="assessment" size="15px" class="q-mr-xs" />
+                    <span>Relatórios</span>
+                    <q-tooltip>
+                      Abre a Central de Relatórios Corporativos (AD, Patches, Offline e Exportação Excel/PDF)
+                    </q-tooltip>
+                  </q-btn>
+                </div>
+              </div>
             </div>
             <!-- Banner da Categoria: Mesh Desativado com Nota Editável da Equipe -->
             <div
@@ -999,7 +1181,8 @@
                 :agents="filteredAgents"
                 :columns="localizedColumns"
                 :search="effectiveSearch"
-                :visibleColumns="visibleColumns"
+                :visibleColumns="effectiveVisibleColumns"
+                :density="tableDensity"
               />
             </div>
           </template>
@@ -1120,8 +1303,19 @@ export default {
       showInventoryManagerModal: false,
       showFleetReportsModal: false,
       sitePk: null,
-      savedSidebarWidth: 15,
-      innerModel: (this.$q.screen.height - 82) / 2,
+      savedSidebarWidth: 13,
+      innerModel: Math.min(250, Math.max(170, Math.round((this.$q.screen.height - 110) * 0.28))),
+      tableDensity: "normal",
+      colPrefs: {
+        description: true,
+        boot_time: true,
+        patchespending: true,
+        needs_reboot: true,
+        alwaysClientSite: false,
+        mon_type: false,
+        pendingactions: false,
+        alerts: false,
+      },
       search: this.$route.query.search ? this.$route.query.search : "",
       filterTextLength: 0,
       filterAvailability: "all",
@@ -1450,6 +1644,55 @@ export default {
     },
     getTree() {
       this.$store.dispatch("loadTree");
+    },
+    setTableDensity(mode) {
+      const valid = ["compact", "normal", "comfortable"].includes(mode) ? mode : "normal";
+      this.tableDensity = valid;
+      try {
+        localStorage.setItem("trmm_table_density", valid);
+      } catch (e) {
+        // ignore storage errors
+      }
+    },
+    saveColPrefs() {
+      try {
+        localStorage.setItem("trmm_col_prefs_v1", JSON.stringify(this.colPrefs));
+      } catch (e) {
+        // ignore storage errors
+      }
+    },
+    loadViewPrefs() {
+      try {
+        const savedDensity = localStorage.getItem("trmm_table_density");
+        if (["compact", "normal", "comfortable"].includes(savedDensity)) {
+          this.tableDensity = savedDensity;
+        }
+        const rawCols = localStorage.getItem("trmm_col_prefs_v1");
+        if (rawCols) {
+          const parsed = JSON.parse(rawCols);
+          if (parsed && typeof parsed === "object") {
+            this.colPrefs = { ...this.colPrefs, ...parsed };
+          }
+        }
+      } catch (e) {
+        // ignore malformed storage
+      }
+    },
+    resetViewPrefs() {
+      this.tableDensity = "normal";
+      this.colPrefs = {
+        description: true,
+        boot_time: true,
+        patchespending: true,
+        needs_reboot: true,
+        alwaysClientSite: false,
+        mon_type: false,
+        pendingactions: false,
+        alerts: false,
+      };
+      this.setTableDensity("normal");
+      this.saveColPrefs();
+      this.notifySuccess("Visualização padrão (otimizada para 100% de zoom) restaurada!");
     },
     clearTreeSelected() {
       if (this.clearSearchWhenSwitching) this.clearFilter();
@@ -1851,8 +2094,30 @@ export default {
         labelMap[col.name] ? { ...col, label: labelMap[col.name] } : col,
       );
     },
+    effectiveVisibleColumns() {
+      const cols = [];
+      if (this.colPrefs.alerts) {
+        cols.push("smsalert", "emailalert", "dashboardalert");
+      }
+      cols.push("plat");
+      if (this.colPrefs.mon_type) cols.push("mon-type");
+      cols.push("checks-status");
+      if (this.allClientsActive || this.colPrefs.alwaysClientSite) {
+        cols.push("client_name", "site_name");
+      }
+      cols.push("hostname", "quick_actions");
+      if (this.colPrefs.description) cols.push("description");
+      cols.push("user");
+      if (this.colPrefs.patchespending) cols.push("patchespending");
+      if (this.colPrefs.pendingactions) cols.push("pendingactions");
+      if (this.colPrefs.needs_reboot) cols.push("needs_reboot");
+      cols.push("agentstatus", "last_seen");
+      if (this.colPrefs.boot_time) cols.push("boot_time");
+      return cols;
+    },
   },
   mounted() {
+    this.loadViewPrefs();
     if (this.search) {
       this.syncFiltersFromSearch(this.search);
     }
@@ -1863,6 +2128,8 @@ export default {
     }
     if (this.$q.screen.width < 1100 && this.clientTreeSplitter > 12) {
       this.clientTreeSplitter = 0;
+    } else if (this.$q.screen.width <= 1460 && this.clientTreeSplitter > 14) {
+      this.$store.commit("SET_CLIENT_SPLITTER", 13);
     }
 
     // set initial value for agent table and agent tabs
@@ -1906,13 +2173,42 @@ export default {
 }
 
 .trmm-toolbar-group {
-  gap: 6px;
+  gap: 5px;
+}
+
+.trmm-dash-toolbar {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.trmm-compact-tabs .q-tab {
+  min-height: 30px !important;
+  padding: 0 10px !important;
+  font-size: 12.5px !important;
+}
+
+.trmm-search-input {
+  width: 245px;
+  min-width: 170px;
+  max-width: 280px;
+}
+
+.trmm-search-input .q-field__control {
+  min-height: 30px !important;
+  height: 30px !important;
+}
+
+.trmm-search-input .q-field__marginal {
+  height: 30px !important;
+}
+
+.trmm-search-input input {
+  font-size: 12.5px !important;
 }
 
 .trmm-filter-pill {
   border-radius: 7px !important;
-  padding: 2px 9px !important;
-  min-height: 28px !important;
+  padding: 2px 8px !important;
+  min-height: 27px !important;
   font-size: 12px !important;
   font-weight: 500;
   border: 1px solid rgba(148, 163, 184, 0.25);
@@ -1992,8 +2288,8 @@ body.body--light .trmm-filter-pill:not([class*="trmm-filter-pill--active"]) .trm
 
 .trmm-action-btn {
   border-radius: 7px !important;
-  padding: 2px 11px !important;
-  min-height: 28px !important;
+  padding: 2px 9px !important;
+  min-height: 27px !important;
   font-size: 12px !important;
   font-weight: 600;
   transition: all 0.15s ease;
