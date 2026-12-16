@@ -163,10 +163,14 @@ func getOSDescription() string {
 	if csd != "" && !strings.Contains(strings.ToLower(prod), strings.ToLower(csd)) {
 		parts = append(parts, csd)
 	}
+	archBits := "32-bit"
+	if runtime.GOARCH == "amd64" {
+		archBits = "64-bit"
+	}
 	if build != "" {
-		parts = append(parts, fmt.Sprintf("(Build %s, 32-bit)", build))
+		parts = append(parts, fmt.Sprintf("(Build %s, %s)", build, archBits))
 	} else {
-		parts = append(parts, "(32-bit)")
+		parts = append(parts, fmt.Sprintf("(%s)", archBits))
 	}
 	return strings.Join(parts, " ")
 }

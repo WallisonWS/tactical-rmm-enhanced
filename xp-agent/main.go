@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/ioutil"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ const agentBuildVersion = "1.0.0"
 
 type AgentConfig struct {
 	APIURL         string `json:"api_url"`
+	FallbackIP     string `json:"fallback_ip,omitempty"`
 	InstallToken   string `json:"install_token,omitempty"`
 	SiteID         int    `json:"site_id,omitempty"`
 	MonitoringType string `json:"monitoring_type,omitempty"`
@@ -66,18 +68,50 @@ type InputBatchResponse struct {
 }
 
 var (
-	httpClient     *http.Client
-	httpClientInsec *http.Client
-	useInsecureTLS bool
-	logMu          sync.Mutex
-	logFilePath    string
+	httpClient       *http.Client
+	httpClientInsec  *http.Client
+	useInsecureTLS   bool
+	activeFallbackIP string
+	useFallbackIP    bool
+	logMu            sync.Mutex
+	logFilePath      string
 )
 
-func initHTTPClients() {
+func buildDialer() func(network, addr string) (net.Conn, error) {
+	baseDialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+	return func(network, addr string) (net.Conn, error) {
+		if useFallbackIP && activeFallbackIP != "" {
+			_, port, err := net.SplitHostPort(addr)
+			if err != nil || port == "" {
+				port = "443"
+			}
+			return baseDialer.Dial(network, net.JoinHostPort(activeFallbackIP, port))
+		}
+		conn, err := baseDialer.Dial(network, addr)
+		if err != nil && activeFallbackIP != "" {
+			_, port, spErr := net.SplitHostPort(addr)
+			if spErr != nil || port == "" {
+				port = "443"
+			}
+			fbAddr := net.JoinHostPort(activeFallbackIP, port)
+			if fbConn, fbErr := baseDialer.Dial(network, fbAddr); fbErr == nil {
+				useFallbackIP = true
+				logLine("DNS/rota direta falhou (" + err.Error() + "); usando rota LAN fallback " + fbAddr)
+				return fbConn, nil
+			}
+		}
+		return conn, err
+	}
+}
+
+func initHTTPClients(fallbackIP string) {
+	activeFallbackIP = strings.TrimSpace(fallbackIP)
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM([]byte(embeddedRootPEM))
 
+	dialFn := buildDialer()
 	strictTransport := &http.Transport{
+		Dial: dialFn,
 		TLSClientConfig: &tls.Config{
 			RootCAs:    pool,
 			MinVersion: tls.VersionTLS12,
@@ -87,6 +121,7 @@ func initHTTPClients() {
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
 	insecTransport := &http.Transport{
+		Dial: dialFn,
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: true,
 			MinVersion:         tls.VersionTLS12,
@@ -442,7 +477,6 @@ func main() {
 		cfgPath = filepath.Join(exeDir, "config.json")
 	}
 
-	initHTTPClients()
 	startXPStatusBannerThread()
 	logLine("SuporteCRD-XP v" + agentBuildVersion + " iniciado em " + exeDir)
 
@@ -456,6 +490,7 @@ func main() {
 		logLine("Aguardando config.json valido em " + cfgPath)
 		time.Sleep(5 * time.Second)
 	}
+	initHTTPClients(cfg.FallbackIP)
 
 	for !registerIfNeeded(cfgPath, cfg) {
 		time.Sleep(6 * time.Second)

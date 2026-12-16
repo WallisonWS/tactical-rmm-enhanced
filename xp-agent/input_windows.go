@@ -54,27 +54,8 @@ const (
 	vkRWin    = 0x5C
 )
 
-// Exact Win32 INPUT struct for INPUT_MOUSE on 32-bit x86 (28 bytes).
-type mouseInput32 struct {
-	InputType uint32
-	Dx        int32
-	Dy        int32
-	MouseData uint32
-	Flags     uint32
-	Time      uint32
-	ExtraInfo uintptr
-}
-
-// Exact Win32 INPUT struct for INPUT_KEYBOARD on 32-bit x86 (28 bytes: 4-byte Type + 24-byte union).
-type keyboardInput32 struct {
-	InputType uint32
-	Vk        uint16
-	Scan      uint16
-	Flags     uint32
-	Time      uint32
-	ExtraInfo uintptr
-	Padding   [8]byte
-}
+// Structs mouseInputWin32 and keyboardInputWin32 are defined in input_types_386.go (28 bytes)
+// and input_types_amd64.go (40 bytes) to match exact Win32 ABI on both Windows XP x86 and XP x64 Edition.
 
 type RemoteInputEvent struct {
 	Type    string  `json:"type"`              // move, mousedown, mouseup, click, dblclick, wheel, keydown, keyup, combo, text, special
@@ -192,13 +173,13 @@ func sendUnicodeUnitFallback(u uint16) {
 	if hadShift {
 		sendVK(vkShift, true)
 	}
-	var inputs [2]keyboardInput32
-	inputs[0] = keyboardInput32{
+	var inputs [2]keyboardInputWin32
+	inputs[0] = keyboardInputWin32{
 		InputType: inputKeyboard,
 		Scan:      u,
 		Flags:     keyEventfUnicode,
 	}
-	inputs[1] = keyboardInput32{
+	inputs[1] = keyboardInputWin32{
 		InputType: inputKeyboard,
 		Scan:      u,
 		Flags:     keyEventfUnicode | keyEventfKeyUp,
@@ -363,7 +344,7 @@ func sendWheelAt(px, py int, deltaY float64) {
 	}
 
 	// Active window: use native SendInput (INPUT_MOUSE + MOUSEEVENTF_WHEEL) with mouse_event fallback.
-	var mi mouseInput32
+	var mi mouseInputWin32
 	mi.InputType = inputMouse
 	mi.MouseData = uint32(wheelDelta)
 	mi.Flags = mouseEventfWheel
