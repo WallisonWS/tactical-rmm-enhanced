@@ -69,6 +69,10 @@ app.conf.beat_schedule = {
         "task": "agents.tasks.auto_heal_mesh_and_overdue_agents_task",
         "schedule": crontab(minute="*/5"),
     },
+    "sync-mobile-wifi-presence": {
+        "task": "agents.tasks.sync_mobile_wifi_presence_task",
+        "schedule": crontab(minute="1-59/5"),
+    },
     "cache-db-fields-task": {
         "task": "core.tasks.cache_db_fields_task",
         "schedule": crontab(minute="*/3", hour="*"),

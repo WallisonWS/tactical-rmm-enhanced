@@ -464,3 +464,13 @@ def auto_heal_mesh_and_overdue_agents_task(self) -> str:
         from agents.access_shield import run_autonomous_fleet_access_heal
 
         return run_autonomous_fleet_access_heal()
+
+
+@app.task(bind=True)
+def sync_mobile_wifi_presence_task(self) -> str:
+    with redis_lock("mobile_wifi_presence_lock", self.app.oid) as acquired:
+        if not acquired:
+            return f"{self.app.oid} still running"
+        from agents.inventory_mobile import run_autonomous_mobile_presence_sync
+
+        return run_autonomous_mobile_presence_sync()

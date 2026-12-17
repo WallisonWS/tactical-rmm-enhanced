@@ -9,7 +9,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.location.LocationManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
@@ -39,6 +41,8 @@ class MonitorService : Service() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val immediateCheckinRunnable = Runnable { thread { sendCheckin() } }
     private val periodicTask = object : Runnable {
         override fun run() {
             thread { sendCheckin() }
@@ -50,6 +54,7 @@ class MonitorService : Service() {
         super.onCreate()
         createChannel()
         startForeground(NOTIF_ID, buildNotification("Monitorando presença na unidade (24h)"))
+        registerNetworkCallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -59,8 +64,36 @@ class MonitorService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterNetworkCallback()
+        handler.removeCallbacks(immediateCheckinRunnable)
         handler.removeCallbacks(periodicTask)
         super.onDestroy()
+    }
+
+    private fun registerNetworkCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    handler.removeCallbacks(immediateCheckinRunnable)
+                    handler.postDelayed(immediateCheckinRunnable, 3000L)
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        } catch (_: Exception) {}
+    }
+
+    private fun unregisterNetworkCallback() {
+        try {
+            val cb = networkCallback ?: return
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {}
+        networkCallback = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

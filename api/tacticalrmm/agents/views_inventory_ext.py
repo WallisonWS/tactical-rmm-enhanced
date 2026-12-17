@@ -23,6 +23,7 @@ from agents.inventory_mobile import (
     process_mobile_checkin,
     resolve_mobile_apk_path,
     scan_site_mobile_lan_presence,
+    scan_site_mobile_lan_presence_smart,
 )
 from agents.inventory_monitors import (
     auto_fill_sectors_for_agents,
@@ -576,24 +577,7 @@ class FleetScanMobilePresenceView(APIView):
         site_reports: List[Dict[str, Any]] = []
 
         for st in sites_to_scan:
-            probe = (
-                Agent.objects.filter(site=st, plat=AgentPlat.WINDOWS)
-                .exclude(version__in=["", "0.1.0", "1.0.0"])
-                .defer("services", "disks")
-                .order_by("-monitoring_type", "-last_seen")
-            )
-            chosen = next((a for a in probe if a.status == AGENT_STATUS_ONLINE), None)
-            if not chosen:
-                site_reports.append(
-                    {
-                        "site_id": st.pk,
-                        "site_name": st.name,
-                        "error": "Nenhum computador Windows online na unidade para escanear a rede Wi-Fi.",
-                    }
-                )
-                continue
-
-            rep = scan_site_mobile_lan_presence(st.pk, chosen)
+            rep = scan_site_mobile_lan_presence_smart(st.pk)
             total_checked += int(rep.get("checked", 0))
             total_in += int(rep.get("in_unit", 0))
             total_out += int(rep.get("outside_unit", 0))

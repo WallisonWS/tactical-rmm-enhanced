@@ -506,8 +506,17 @@ async function checkApkPresence() {
   }
 }
 
+function handleNetworkOrWake() {
+  if (!paired.value || busy.value) return;
+  if (document.visibilityState === "visible" && navigator.onLine !== false) {
+    sendCheckinNow(false);
+  }
+}
+
 onMounted(async () => {
   checkApkPresence();
+  window.addEventListener("online", handleNetworkOrWake);
+  document.addEventListener("visibilitychange", handleNetworkOrWake);
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
@@ -525,6 +534,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("online", handleNetworkOrWake);
+  document.removeEventListener("visibilitychange", handleNetworkOrWake);
   if (heartbeatTimer !== null) {
     window.clearInterval(heartbeatTimer);
     heartbeatTimer = null;

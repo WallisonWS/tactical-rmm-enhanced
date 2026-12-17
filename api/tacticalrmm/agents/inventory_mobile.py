@@ -3,11 +3,12 @@ import base64
 import hashlib
 import ipaddress
 import json
+import logging
 import math
 import secrets
 import time
 from contextlib import suppress
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -20,6 +21,7 @@ from tacticalrmm.constants import AGENT_STATUS_ONLINE, AgentPlat
 
 MOBILE_ENROLL_TTL = 60 * 60 * 24 * 7  # 7 days valid QR Code enrollment token
 DEFAULT_IN_UNIT_TIMEOUT_MIN = 15  # Minutes without clinic Wi-Fi check-in -> "SAIU DA UNIDADE"
+logger = logging.getLogger("trmm")
 
 
 def _enroll_key(token: str) -> str:
@@ -270,6 +272,76 @@ def append_mobile_history_if_changed(
         ex["last_left_unit_at"] = now_iso
 
 
+def _record_missed_departure_if_timed_out(ex: Dict[str, Any], now: datetime) -> bool:
+    """
+    If the device was previously recorded as 'na_unidade' but its previous
+    last_seen_at already exceeded timeout_minutes, record the departure event
+    BEFORE updating last_seen_at so the subsequent return is also recorded.
+    """
+    if str(ex.get("last_recorded_state") or "") != "na_unidade":
+        return False
+    prev_seen = _parse_iso_dt(ex.get("last_seen_at"))
+    if prev_seen is None:
+        return False
+    timeout_min = max(3, int(ex.get("timeout_minutes") or DEFAULT_IN_UNIT_TIMEOUT_MIN))
+    elapsed_min = max(0, int((now - prev_seen).total_seconds() // 60))
+    if elapsed_min <= timeout_min:
+        return False
+    left_dt = prev_seen + timedelta(minutes=timeout_min)
+    left_iso = left_dt.isoformat()
+    left_br = djangotime.localtime(left_dt).strftime("%d/%m/%Y %H:%M")
+    prev_br = djangotime.localtime(prev_seen).strftime("%d/%m/%Y %H:%M")
+    append_mobile_history_if_changed(
+        ex,
+        "fora_unidade",
+        f"Saiu / Sem sinal no Wi-Fi da unidade (último sinal às {prev_br})",
+        left_iso,
+        left_br,
+    )
+    return True
+
+
+def _ipv4_subnet24(ip_str: str) -> str:
+    raw = str(ip_str or "").split(",")[0].strip()
+    if not _is_private_lan_ip(raw):
+        return ""
+    parts = raw.split(".")
+    return ".".join(parts[:3]) if len(parts) == 4 else ""
+
+
+def _agent_private_subnets(agent: Agent) -> set[str]:
+    subnets: set[str] = set()
+    with suppress(Exception):
+        raw_ips = str(agent.local_ips or "")
+        for part in raw_ips.split(","):
+            s24 = _ipv4_subnet24(part)
+            if s24:
+                subnets.add(s24)
+    wmi = agent.wmi_detail if isinstance(agent.wmi_detail, dict) else {}
+    if isinstance(wmi.get("local_ips"), list):
+        for part in wmi.get("local_ips") or []:
+            s24 = _ipv4_subnet24(str(part))
+            if s24:
+                subnets.add(s24)
+    return subnets
+
+
+def _sync_offline_timeouts_for_phones(phones: List[InventoryAsset], now: datetime) -> Tuple[int, int]:
+    in_unit = 0
+    outside_unit = 0
+    for phone in phones:
+        ex = dict(phone.extra_data or {})
+        if _record_missed_departure_if_timed_out(ex, now):
+            phone.extra_data = ex
+            phone.save(update_fields=["extra_data", "updated_at"])
+        live = compute_mobile_presence(phone)
+        if live["presence_state"] == "na_unidade":
+            in_unit += 1
+        else:
+            outside_unit += 1
+    return in_unit, outside_unit
+
+
 def authenticate_mobile_asset(asset_id: int, raw_token: str) -> Optional[InventoryAsset]:
     if not asset_id or not raw_token:
         return None
@@ -297,6 +369,7 @@ def process_mobile_checkin(
     now_br = djangotime.localtime(now).strftime("%d/%m/%Y %H:%M")
 
     ex = dict(asset.extra_data or {})
+    _record_missed_departure_if_timed_out(ex, now)
     ex["mobile_enrolled"] = True
     ex["last_seen_at"] = now_iso
     ex["last_presence_source"] = str(payload.get("agent_kind") or "mobile_agent")
@@ -387,20 +460,22 @@ def scan_site_mobile_lan_presence(
     site_id: int,
     probe_agent: Agent,
     timeout_sec: int = 30,
+    phones: Optional[List[InventoryAsset]] = None,
 ) -> Dict[str, Any]:
     """
     Uses an online Windows agent inside the unit to ping & check the ARP table for all registered
     corporate smartphones (Android AND iPhone!) by IP and MAC address — 100% automatic Wi-Fi presence!
     """
-    phones = list(
-        InventoryAsset.objects.filter(
-            site_id=site_id,
-            category="celular_mobile",
-            agent__isnull=True,
+    if phones is None:
+        phones = list(
+            InventoryAsset.objects.filter(
+                site_id=site_id,
+                category="celular_mobile",
+                agent__isnull=True,
+            )
         )
-    )
     if not phones:
-        return {"checked": 0, "in_unit": 0, "outside_unit": 0, "details": []}
+        return {"probe_hostname": probe_agent.hostname, "checked": 0, "in_unit": 0, "outside_unit": 0, "details": []}
 
     target_ips = sorted({
         (p.ip_address or "").split(",")[0].strip()
@@ -412,39 +487,103 @@ def scan_site_mobile_lan_presence(
         for p in phones
         if (p.mac_address or "").strip()
     })
+    target_subnets = sorted({
+        _ipv4_subnet24(p.ip_address)
+        for p in phones
+        if _ipv4_subnet24(p.ip_address)
+    })
 
     ips_json = json.dumps(target_ips)
-    ps_script = f"""
+    macs_json = json.dumps(target_macs)
+    subnets_json = json.dumps(target_subnets)
+
+    ps_template = r"""
 $ErrorActionPreference = 'SilentlyContinue'
-$ips = ConvertFrom-Json '{ips_json}'
+$ips = @(ConvertFrom-Json '__IPS_JSON__')
+$macs = @(ConvertFrom-Json '__MACS_JSON__')
+$targetSubnets = @(ConvertFrom-Json '__SUBNETS_JSON__')
 $aliveIps = @()
-foreach ($ip in $ips) {{
-  try {{
+foreach ($ip in $ips) {
+  if (-not $ip) { continue }
+  try {
     $p = New-Object System.Net.NetworkInformation.Ping
     $r = $p.Send($ip, 900)
-    if ($r.Status -eq 'Success') {{ $aliveIps += $ip }}
-  }} catch {{}}
-}}
-$arp = @()
-try {{
-  foreach ($n in @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {{
-    if ($n.LinkLayerAddress -and $n.State -in @('Reachable','Stale','Delay','Probe')) {{
-      $mac = ([string]$n.LinkLayerAddress).ToUpper().Replace('-',':')
-      if ($mac -and $mac -ne '00:00:00:00:00:00' -and $mac -ne 'FF:FF:FF:FF:FF:FF') {{
-        $arp += [PSCustomObject]@{{ ip=[string]$n.IPAddress; mac=$mac; state=[string]$n.State }}
-      }}
-    }}
-  }}
-}} catch {{}}
-if ($arp.Count -eq 0) {{
-  foreach ($line in @(arp -a)) {{
-    if ($line -match '(\\d+\\.\\d+\\.\\d+\\.\\d+)\\s+([0-9a-fA-F-]{{17}})') {{
-      $arp += [PSCustomObject]@{{ ip=$Matches[1]; mac=$Matches[2].ToUpper().Replace('-',':'); state='ARP' }}
-    }}
-  }}
-}}
-Write-Output ('__MOBLAN__' + ([PSCustomObject]@{{ alive_ips=$aliveIps; arp=$arp }} | ConvertTo-Json -Depth 4 -Compress))
+    if ($r.Status -eq 'Success') { $aliveIps += $ip }
+    $p.Dispose()
+  } catch {}
+}
+function Get-ArpList {
+  $list = @()
+  try {
+    foreach ($n in @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {
+      if ($n.LinkLayerAddress -and $n.State -in @('Reachable','Stale','Delay','Probe')) {
+        $mac = ([string]$n.LinkLayerAddress).ToUpper().Replace('-',':')
+        if ($mac -and $mac -ne '00:00:00:00:00:00' -and $mac -ne 'FF:FF:FF:FF:FF:FF') {
+          $list += [PSCustomObject]@{ ip=[string]$n.IPAddress; mac=$mac; state=[string]$n.State }
+        }
+      }
+    }
+  } catch {}
+  if ($list.Count -eq 0) {
+    foreach ($line in @(arp -a)) {
+      if ($line -match '(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F-]{17})') {
+        $list += [PSCustomObject]@{ ip=$Matches[1]; mac=$Matches[2].ToUpper().Replace('-',':'); state='ARP' }
+      }
+    }
+  }
+  return ,$list
+}
+$arp = Get-ArpList
+$missingMac = $false
+if ($macs.Count -gt 0) {
+  $seenMacs = @{}
+  foreach ($row in $arp) { if ($row.mac) { $seenMacs[$row.mac] = $true } }
+  foreach ($m in $macs) { if ($m -and -not $seenMacs.ContainsKey($m)) { $missingMac = $true; break } }
+}
+if ($missingMac) {
+  $localSubnets = @()
+  try {
+    foreach ($ipObj in @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {
+      $a = [string]$ipObj.IPAddress
+      if ($a -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)') {
+        $parts = $a.Split('.')
+        if ($parts.Count -eq 4) {
+          $sub = "$($parts[0]).$($parts[1]).$($parts[2])"
+          if ($localSubnets -notcontains $sub) { $localSubnets += $sub }
+        }
+      }
+    }
+  } catch {}
+  $sweepSub = $null
+  foreach ($ts in $targetSubnets) {
+    if ($localSubnets -contains $ts) { $sweepSub = $ts; break }
+  }
+  if (-not $sweepSub -and $localSubnets.Count -gt 0) { $sweepSub = $localSubnets[0] }
+  if ($sweepSub) {
+    $tasks = @()
+    $pings = @()
+    for ($i = 1; $i -le 254; $i++) {
+      try {
+        $p = New-Object System.Net.NetworkInformation.Ping
+        $pings += $p
+        $tasks += $p.SendPingAsync("$sweepSub.$i", 400)
+      } catch {}
+    }
+    if ($tasks.Count -gt 0) {
+      try { [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$tasks, 2500) | Out-Null } catch {}
+    }
+    foreach ($p in $pings) { try { $p.Dispose() } catch {} }
+    $arp = Get-ArpList
+  }
+}
+Write-Output ('__MOBLAN__' + ([PSCustomObject]@{ alive_ips=@($aliveIps); arp=@($arp) } | ConvertTo-Json -Depth 4 -Compress))
 """
+    ps_script = (
+        ps_template
+        .replace("__IPS_JSON__", ips_json)
+        .replace("__MACS_JSON__", macs_json)
+        .replace("__SUBNETS_JSON__", subnets_json)
+    )
     b64 = base64.b64encode(ps_script.encode("utf-8")).decode("ascii")
     wrapped = (
         "$ErrorActionPreference='Continue'; "
@@ -473,17 +612,34 @@ Write-Output ('__MOBLAN__' + ([PSCustomObject]@{{ alive_ips=$aliveIps; arp=$arp 
     elif isinstance(res, str):
         stdout = res.strip()
 
+    now = djangotime.now()
+    now_iso = now.isoformat()
+    now_br = djangotime.localtime(now).strftime("%d/%m/%Y %H:%M")
+
     marker = "__MOBLAN__"
     pos = stdout.rfind(marker)
     if pos < 0:
-        return {"checked": len(phones), "error": f"Falha no scan LAN pelo agente {probe_agent.hostname}", "in_unit": 0, "outside_unit": 0, "details": []}
+        in_u, out_u = _sync_offline_timeouts_for_phones(phones, now)
+        return {
+            "probe_hostname": probe_agent.hostname,
+            "checked": len(phones),
+            "error": f"Falha no scan LAN pelo agente {probe_agent.hostname}",
+            "in_unit": in_u,
+            "outside_unit": out_u,
+            "details": [],
+        }
 
     parsed = json.loads(stdout[pos + len(marker) :].strip())
-    alive_ips = set(parsed.get("alive_ips") or [])
+    alive_raw = parsed.get("alive_ips") or []
+    if isinstance(alive_raw, str):
+        alive_raw = [alive_raw]
+    alive_ips = {str(ip).strip() for ip in alive_raw if str(ip).strip()}
+
     arp_list = parsed.get("arp") or []
     if isinstance(arp_list, dict):
         arp_list = [arp_list]
     mac_to_ip: Dict[str, str] = {}
+    ip_to_mac: Dict[str, str] = {}
     arp_ips: set[str] = set()
     for row in arp_list:
         if isinstance(row, dict):
@@ -491,12 +647,9 @@ Write-Output ('__MOBLAN__' + ([PSCustomObject]@{{ alive_ips=$aliveIps; arp=$arp 
             ip = str(row.get("ip") or "").strip()
             if m and ip:
                 mac_to_ip[m] = ip
+                ip_to_mac[ip] = m
             if ip:
                 arp_ips.add(ip)
-
-    now = djangotime.now()
-    now_iso = now.isoformat()
-    now_br = djangotime.localtime(now).strftime("%d/%m/%Y %H:%M")
 
     in_unit = 0
     outside_unit = 0
@@ -514,7 +667,12 @@ Write-Output ('__MOBLAN__' + ([PSCustomObject]@{{ alive_ips=$aliveIps; arp=$arp 
             found_ip = p_ip
 
         if found_ip:
+            _record_missed_departure_if_timed_out(ex, now)
             phone.ip_address = found_ip
+            if not p_mac and found_ip in ip_to_mac:
+                discovered_mac = ip_to_mac[found_ip]
+                if discovered_mac not in ("00:00:00:00:00:00", "02:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
+                    phone.mac_address = discovered_mac
             ex["mobile_enrolled"] = True
             ex["last_seen_at"] = now_iso
             ex["last_client_ip"] = found_ip
@@ -528,20 +686,28 @@ Write-Output ('__MOBLAN__' + ([PSCustomObject]@{{ alive_ips=$aliveIps; arp=$arp 
                 now_br,
             )
             phone.extra_data = ex
-            phone.save(update_fields=["ip_address", "extra_data", "updated_at"])
+            phone.save(update_fields=["ip_address", "mac_address", "extra_data", "updated_at"])
             live = compute_mobile_presence(phone)
         else:
             live = compute_mobile_presence(phone)
             if live["presence_state"] == "fora_unidade":
-                append_mobile_history_if_changed(
-                    ex,
-                    "fora_unidade",
-                    f"Não encontrado no Wi-Fi da unidade (verificado via {probe_agent.hostname})",
-                    now_iso,
-                    now_br,
-                )
-                phone.extra_data = ex
-                phone.save(update_fields=["extra_data", "updated_at"])
+                prev_state = str(ex.get("last_recorded_state") or "")
+                prev_len = len(ex.get("presence_history") or [])
+                _record_missed_departure_if_timed_out(ex, now)
+                if str(ex.get("last_recorded_state") or "") != "fora_unidade":
+                    append_mobile_history_if_changed(
+                        ex,
+                        "fora_unidade",
+                        f"Não encontrado no Wi-Fi da unidade (verificado via {probe_agent.hostname})",
+                        now_iso,
+                        now_br,
+                    )
+                if (
+                    str(ex.get("last_recorded_state") or "") != prev_state
+                    or len(ex.get("presence_history") or []) != prev_len
+                ):
+                    phone.extra_data = ex
+                    phone.save(update_fields=["extra_data", "updated_at"])
 
         if live["presence_state"] == "na_unidade":
             in_unit += 1
@@ -555,6 +721,7 @@ Write-Output ('__MOBLAN__' + ([PSCustomObject]@{{ alive_ips=$aliveIps; arp=$arp 
                 "presence_state": live["presence_state"],
                 "presence_label": live["presence_label"],
                 "ip_address": phone.ip_address,
+                "mac_address": phone.mac_address,
             }
         )
 
@@ -566,3 +733,127 @@ Write-Output ('__MOBLAN__' + ([PSCustomObject]@{{ alive_ips=$aliveIps; arp=$arp 
         "target_macs_count": len(target_macs),
         "details": details,
     }
+
+
+def scan_site_mobile_lan_presence_smart(
+    site_id: int,
+    timeout_sec: int = 30,
+) -> Dict[str, Any]:
+    """
+    Subnet-aware LAN Wi-Fi presence scan for a site.
+    Groups mobile devices by their /24 subnet and picks an online Windows probe
+    agent in the SAME /24 subnet so Layer-2 ARP discovery works across multi-VLAN sites.
+    """
+    phones = list(
+        InventoryAsset.objects.filter(
+            site_id=site_id,
+            category="celular_mobile",
+            agent__isnull=True,
+        )
+    )
+    if not phones:
+        return {"checked": 0, "in_unit": 0, "outside_unit": 0, "details": [], "probes": []}
+
+    candidates = (
+        Agent.objects.filter(site_id=site_id, plat=AgentPlat.WINDOWS)
+        .exclude(version__in=["", "0.1.0", "1.0.0"])
+        .defer("services", "disks")
+        .order_by("-monitoring_type", "-last_seen")
+    )
+    online_agents = [a for a in candidates if a.status == AGENT_STATUS_ONLINE]
+    now = djangotime.now()
+
+    if not online_agents:
+        in_u, out_u = _sync_offline_timeouts_for_phones(phones, now)
+        return {
+            "checked": len(phones),
+            "in_unit": in_u,
+            "outside_unit": out_u,
+            "details": [],
+            "probes": [],
+            "error": "Nenhum computador Windows online na unidade para escanear a rede Wi-Fi.",
+        }
+
+    subnet_to_probe: Dict[str, Agent] = {}
+    for ag in online_agents:
+        for sub in _agent_private_subnets(ag):
+            if sub not in subnet_to_probe:
+                subnet_to_probe[sub] = ag
+
+    fallback_probe = online_agents[0]
+    for p in phones:
+        p_sub = _ipv4_subnet24(p.ip_address)
+        if p_sub and p_sub in subnet_to_probe:
+            fallback_probe = subnet_to_probe[p_sub]
+            break
+
+    probe_map: Dict[int, Agent] = {}
+    probe_phones: Dict[int, List[InventoryAsset]] = {}
+    for p in phones:
+        p_sub = _ipv4_subnet24(p.ip_address)
+        chosen = subnet_to_probe.get(p_sub) if p_sub else None
+        if chosen is None:
+            chosen = fallback_probe
+        probe_map[chosen.pk] = chosen
+        probe_phones.setdefault(chosen.pk, []).append(p)
+
+    total_checked = 0
+    total_in = 0
+    total_out = 0
+    all_details: List[Dict[str, Any]] = []
+    used_probes: List[str] = []
+    errors: List[str] = []
+
+    for pk, group in probe_phones.items():
+        probe_ag = probe_map[pk]
+        used_probes.append(probe_ag.hostname)
+        rep = scan_site_mobile_lan_presence(site_id, probe_ag, timeout_sec=timeout_sec, phones=group)
+        total_checked += int(rep.get("checked", 0))
+        total_in += int(rep.get("in_unit", 0))
+        total_out += int(rep.get("outside_unit", 0))
+        all_details.extend(rep.get("details") or [])
+        if rep.get("error"):
+            errors.append(str(rep["error"]))
+
+    out: Dict[str, Any] = {
+        "probe_hostname": ", ".join(used_probes),
+        "probes": used_probes,
+        "checked": total_checked,
+        "in_unit": total_in,
+        "outside_unit": total_out,
+        "details": all_details,
+    }
+    if errors:
+        out["error"] = "; ".join(errors)
+    return out
+
+
+def run_autonomous_mobile_presence_sync() -> str:
+    """
+    Periodic Celery task entrypoint: automatically updates Wi-Fi presence and
+    entry/exit history for all sites that have registered mobile devices.
+    """
+    site_ids = list(
+        InventoryAsset.objects.filter(
+            category="celular_mobile",
+            agent__isnull=True,
+        )
+        .values_list("site_id", flat=True)
+        .distinct()
+    )
+    if not site_ids:
+        return "no_mobile_assets"
+
+    total_checked = 0
+    total_in = 0
+    total_out = 0
+    for sid in site_ids:
+        try:
+            rep = scan_site_mobile_lan_presence_smart(int(sid), timeout_sec=25)
+            total_checked += int(rep.get("checked", 0))
+            total_in += int(rep.get("in_unit", 0))
+            total_out += int(rep.get("outside_unit", 0))
+        except Exception as exc:
+            logger.exception("mobile_presence_sync failed for site_id=%s: %s", sid, exc)
+
+    return f"sites={len(site_ids)} checked={total_checked} in_unit={total_in} outside_unit={total_out}"
