@@ -194,6 +194,54 @@
         </q-tooltip>
       </q-btn>
       <q-btn
+        dense
+        unelevated
+        no-caps
+        size="sm"
+        class="q-mr-sm q-px-sm"
+        :style="
+          showFileTransfer && !fileTransferMinimized
+            ? 'background: #0369a1; color: #FFFFFF; border: 1px solid #99DDC8; height: 24px; min-height: 24px; font-weight: 700; white-space: nowrap'
+            : 'background: #0284c7; color: #FFFFFF; height: 24px; min-height: 24px; font-weight: 600; white-space: nowrap'
+        "
+        @click="toggleFileTransferModal"
+      >
+        <div class="row items-center no-wrap" style="gap: 5px">
+          <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" style="flex-shrink: 0">
+            <path
+              d="M9 3h6l4 4v12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"
+              fill="none"
+              stroke="#FFFFFF"
+              stroke-width="1.9"
+            />
+            <path d="M15 3v4h4" fill="none" stroke="#FFFFFF" stroke-width="1.9" />
+            <circle cx="8.5" cy="15.5" r="5.3" fill="#0f172a" stroke="#FFFFFF" stroke-width="1.1" />
+            <path
+              d="M5.7 15.5h5.6M9.6 13.5l2 2-2 2M7.4 13.5l-2 2 2 2"
+              fill="none"
+              stroke="#99DDC8"
+              stroke-width="1.45"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span>Transferir Arquivos</span>
+          <q-badge
+            v-if="fileTransferActiveCount > 0"
+            color="positive"
+            text-color="white"
+            rounded
+            style="font-size: 9px; padding: 1px 5px"
+          >
+            {{ fileTransferActiveCount }}
+          </q-badge>
+        </div>
+        <q-tooltip max-width="320px">
+          <b>Transferência de Arquivos (Estilo TeamViewer):</b><br />
+          Abre janela duplo painel (<b>Computador local ↔ Computador remoto</b>) para enviar e receber arquivos/pastas com fila de trabalho e registro de eventos.
+        </q-tooltip>
+      </q-btn>
+      <q-btn
         v-if="control && (meshConnected !== false || forceShowIframe)"
         dense
         unelevated
@@ -751,6 +799,18 @@
         </div>
       </div>
     </div>
+    <!-- TeamViewer-style Dual-Pane File Transfer Window -->
+    <TakeControlFileTransferModal
+      v-model="showFileTransfer"
+      v-model:minimized="fileTransferMinimized"
+      :agent-id="agentIdParam"
+      :hostname="agentHostname"
+      :platform="agentPlat"
+      :mesh-file-url="meshFileUrl"
+      @update:active-count="fileTransferActiveCount = $event"
+      @update:minimized="onFileTransferMinimized"
+      @closed="onFileTransferClosed"
+    />
     <!-- Direct LAN AD Recovery & HA Watchdog Modal when NATS is unreachable -->
     <q-dialog v-model="showAccessShieldModal">
       <FleetAccessShieldModal
@@ -787,10 +847,11 @@ import { syncDarkModeWithSavedPalette } from "@/utils/themePalettes";
 import { notifySuccess, notifyError, notifyWarning } from "@/utils/notify";
 import XPRemoteDesktop from "@/components/agents/XPRemoteDesktop.vue";
 import FleetAccessShieldModal from "@/components/modals/agents/FleetAccessShieldModal.vue";
+import TakeControlFileTransferModal from "@/components/modals/agents/TakeControlFileTransferModal.vue";
 
 export default {
   name: "TakeControl",
-  components: { XPRemoteDesktop, FleetAccessShieldModal },
+  components: { XPRemoteDesktop, FleetAccessShieldModal, TakeControlFileTransferModal },
   setup() {
     // vue router
     const { params } = useRoute();
@@ -1448,6 +1509,10 @@ export default {
 
     // take control setup
     const control = ref("");
+    const meshFileUrl = ref("");
+    const showFileTransfer = ref(false);
+    const fileTransferMinimized = ref(false);
+    const fileTransferActiveCount = ref(0);
     const status = ref(null);
     const agentHostname = ref("");
     const agentPlat = ref("windows");
@@ -1515,6 +1580,7 @@ export default {
         }
         xpNativeMode.value = false;
         control.value = data.control;
+        meshFileUrl.value = data.file || "";
         status.value = data.status;
         isWorkstation.value = data.monitoring_type === "workstation" && data.plat === "windows";
         agentHostname.value = data.hostname || "";
@@ -1568,6 +1634,7 @@ export default {
             });
             if (retriedAd) {
               control.value = retriedAd.control;
+              meshFileUrl.value = retriedAd.file || meshFileUrl.value;
               status.value = retriedAd.status;
               natsOnline.value = typeof retriedAd.nats_online === "boolean" ? retriedAd.nats_online : null;
               meshConnected.value = typeof retriedAd.mesh_connected === "boolean" ? retriedAd.mesh_connected : null;
@@ -1605,6 +1672,7 @@ export default {
             });
             if (retried) {
               control.value = retried.control;
+              meshFileUrl.value = retried.file || meshFileUrl.value;
               status.value = retried.status;
               natsOnline.value = typeof retried.nats_online === "boolean" ? retried.nats_online : null;
               meshConnected.value = typeof retried.mesh_connected === "boolean" ? retried.mesh_connected : null;
@@ -1795,6 +1863,35 @@ export default {
       await getMeshURLs({ forceWake: true });
     }
 
+    async function toggleFileTransferModal() {
+      if (showFileTransfer.value && !fileTransferMinimized.value) {
+        fileTransferMinimized.value = true;
+        nextTick(() => focusMeshIframe(true));
+        return;
+      }
+      unlockKeyboardIfSupported();
+      try {
+        if (typeof document !== "undefined" && document.fullscreenElement) {
+          await document.exitFullscreen();
+          isFullscreenKeyboardLock.value = false;
+        }
+      } catch {
+        // ignore fullscreen exit errors
+      }
+      showFileTransfer.value = true;
+      fileTransferMinimized.value = false;
+    }
+
+    function onFileTransferClosed() {
+      nextTick(() => focusMeshIframe(true));
+    }
+
+    function onFileTransferMinimized(isMin) {
+      if (isMin) {
+        nextTick(() => focusMeshIframe(true));
+      }
+    }
+
     function onAccessShieldRecovered() {
       showAccessShieldModal.value = false;
       setTimeout(() => {
@@ -1823,6 +1920,10 @@ export default {
       loadingConn,
       forceShowIframe,
       showAccessShieldModal,
+      showFileTransfer,
+      fileTransferMinimized,
+      fileTransferActiveCount,
+      meshFileUrl,
       iframeKey,
       agentPlat,
       agentHostname,
@@ -1855,6 +1956,9 @@ export default {
       resumeMeshContinuous,
       wakeTemporarilyFromPermanent,
       onAccessShieldRecovered,
+      toggleFileTransferModal,
+      onFileTransferMinimized,
+      onFileTransferClosed,
       toggleOverlayChat,
       openOverlayChatWithFocus,
       minimizeOverlayChat,
