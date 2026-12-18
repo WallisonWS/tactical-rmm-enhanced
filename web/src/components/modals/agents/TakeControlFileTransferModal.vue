@@ -693,6 +693,15 @@
                 >
                   <q-tooltip>Excluir item(ns) no computador remoto</q-tooltip>
                 </q-btn>
+                <q-badge
+                  color="teal-9"
+                  text-color="teal-1"
+                  class="q-ml-xs"
+                  style="font-size: 10px; font-weight: 600"
+                >
+                  Todos os tipos (*.*)
+                  <q-tooltip>Exibe e permite transferir qualquer tipo de arquivo, incluindo ocultos e de sistema</q-tooltip>
+                </q-badge>
               </div>
               <q-input
                 v-model="remoteSearch"
@@ -783,11 +792,35 @@
                     <td class="tvft-col-name">
                       <div class="row items-center no-wrap" style="gap: 6px; min-width: 0">
                         <q-icon
-                          :name="row.type === 'folder' ? 'folder' : fileIcon(row.extension)"
-                          :color="row.type === 'folder' ? 'amber-7' : 'teal-4'"
+                          :name="row.type === 'folder' ? (resolveKnownWindowsJunction(row.path) ? 'drive_file_move' : 'folder') : fileIcon(row.extension)"
+                          :color="row.type === 'folder' ? (row.hidden ? 'amber-4' : 'amber-7') : 'teal-4'"
                           size="16px"
                         />
-                        <span class="ellipsis" :title="row.name">{{ row.name }}</span>
+                        <span
+                          class="ellipsis"
+                          :class="{ 'tvft-muted': row.hidden }"
+                          :title="resolveKnownWindowsJunction(row.path) ? `${row.name} → ${resolveKnownWindowsJunction(row.path)}` : row.name"
+                        >
+                          {{ row.name }}
+                        </span>
+                        <q-badge
+                          v-if="row.type === 'folder' && resolveKnownWindowsJunction(row.path)"
+                          color="blue-grey-7"
+                          text-color="grey-2"
+                          style="font-size: 9px; padding: 1px 4px; flex-shrink: 0"
+                        >
+                          Atalho
+                          <q-tooltip>Link/junção do Windows → {{ resolveKnownWindowsJunction(row.path) }}</q-tooltip>
+                        </q-badge>
+                        <q-badge
+                          v-else-if="row.hidden || row.system"
+                          color="grey-8"
+                          text-color="grey-3"
+                          style="font-size: 9px; padding: 1px 4px; flex-shrink: 0"
+                        >
+                          {{ row.system ? "Sis" : "Oculto" }}
+                          <q-tooltip>{{ row.system ? "Item de sistema" : "Item oculto" }} (acesso liberado)</q-tooltip>
+                        </q-badge>
                       </div>
                     </td>
                     <td class="tvft-col-size">
@@ -1178,7 +1211,6 @@ import {
   normalizeAgentListPath,
 } from "@/utils/filebrowser";
 import { bytes2Human } from "@/utils/format";
-import { notifyError, notifySuccess, notifyWarning } from "@/utils/notify";
 
 // Minimal File System Access API types (works cleanly under TS 5.9 DOM lib)
 interface LocalFsHandle {
@@ -1276,6 +1308,89 @@ const emit = defineEmits<{
 }>();
 
 const $q = useQuasar();
+
+// Keep toast notifications at bottom-right so the modal title bar & window controls are never covered
+function notifySuccess(message: string) {
+  $q.notify({ type: "positive", message, position: "bottom-right", timeout: 3800 });
+}
+function notifyWarning(message: string) {
+  $q.notify({ type: "warning", message, position: "bottom-right", timeout: 5500 });
+}
+function notifyError(message: string) {
+  $q.notify({ type: "negative", message, position: "bottom-right", timeout: 7000 });
+}
+
+function stripDiacritics(val: string): string {
+  return val.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+function resolveKnownWindowsJunction(rawPath: string): string | null {
+  if (!isWindows.value || !rawPath) return null;
+  const norm = normalizeAgentListPath(rawPath, "windows").replace(/\\+$/, "");
+  const rootMatch = /^([A-Za-z]:)\\(.+)$/.exec(norm);
+  if (!rootMatch) return null;
+  const drive = rootMatch[1];
+  const restClean = stripDiacritics(rootMatch[2].trim().toLowerCase());
+  if (restClean === "documents and settings") return `${drive}\\Users`;
+  if (restClean === "arquivos de programas") return `${drive}\\Program Files`;
+  if (restClean === "arquivos de programas (x86)") return `${drive}\\Program Files (x86)`;
+  const usersMatch = /^users\\(.+)$/i.exec(restClean);
+  if (usersMatch) {
+    const sub = usersMatch[1].trim();
+    if (sub === "all users" || sub === "todos os usuarios") return `${drive}\\ProgramData`;
+    if (sub === "default user" || sub === "usuario padrao") return `${drive}\\Users\\Default`;
+  }
+  return null;
+}
+
+function prepareArchivePaths(rawPaths: string[]): {
+  paths: string[];
+  replaced: Array<{ from: string; to: string }>;
+} {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const replaced: Array<{ from: string; to: string }> = [];
+  for (const p of rawPaths) {
+    const target = resolveKnownWindowsJunction(p) || p;
+    if (target !== p) {
+      replaced.push({ from: p, to: target });
+    }
+    const key = isWindows.value ? target.replace(/\\+$/, "").toLowerCase() : target;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(target);
+    }
+  }
+  return { paths: out, replaced };
+}
+
+function extractSymlinkPathFromError(msg: string): string | null {
+  const m = /symbolic links cannot be archived:\s*(.+?)\.?$/i.exec(msg.trim());
+  return m && m[1] ? m[1].trim() : null;
+}
+
+function formatFriendlyTransferError(raw: string): string {
+  const msg = (raw || "").trim();
+  if (/symbolic links cannot be archived/i.test(msg)) {
+    return `${msg} — Link simbólico/atalho do Windows não pode ser compactado diretamente. Use o destino real (ex.: C:\\Users\\Default ou C:\\ProgramData).`;
+  }
+  if (/archive exceeds maximum size/i.test(msg)) {
+    return "A pasta excede o limite de compactação ZIP (4 GB). Abra a pasta e transfira subpastas ou arquivos menores.";
+  }
+  if (/archive exceeds maximum file count/i.test(msg)) {
+    return "A pasta excede o limite de 10.000 arquivos no ZIP. Abra a pasta e transfira subpastas menores.";
+  }
+  if (/path is a symlink/i.test(msg)) {
+    return "Este item é um link simbólico/atalho do sistema. Abra a pasta de destino real para transferir o arquivo.";
+  }
+  if (/permission denied/i.test(msg)) {
+    return "Acesso negado pelo sistema operacional neste arquivo ou pasta.";
+  }
+  if (/path not found/i.test(msg)) {
+    return "Arquivo ou pasta não encontrado no computador remoto.";
+  }
+  return msg || "Falha ao transferir arquivo.";
+}
 
 // Feature detection for native folder browsing (Edge/Chrome on HTTPS)
 const supportsDirectoryPicker = computed(() => {
@@ -1541,9 +1656,17 @@ const remoteShortcuts = computed(() => {
       { label: "Pasta Padrão (Pública)", path: "", icon: "home" },
       { label: "Disco C:\\", path: "C:\\", icon: "storage" },
       { label: "Disco D:\\", path: "D:\\", icon: "storage" },
+      { label: "Disco E:\\", path: "E:\\", icon: "storage" },
+      { label: "Disco F:\\", path: "F:\\", icon: "storage" },
       { label: "Usuários (C:\\Users)", path: "C:\\Users", icon: "group" },
+      { label: "Usuário Padrão (C:\\Users\\Default)", path: "C:\\Users\\Default", icon: "person_outline" },
       { label: "Área de Trabalho Pública", path: "C:\\Users\\Public\\Desktop", icon: "desktop_windows" },
       { label: "Downloads Públicos", path: "C:\\Users\\Public\\Downloads", icon: "download" },
+      { label: "ProgramData (Todos os Usuários)", path: "C:\\ProgramData", icon: "folder_special" },
+      { label: "Arquivos de Programas", path: "C:\\Program Files", icon: "apps" },
+      { label: "Arquivos de Programas (x86)", path: "C:\\Program Files (x86)", icon: "apps" },
+      { label: "Windows (C:\\Windows)", path: "C:\\Windows", icon: "settings_applications" },
+      { label: "System32", path: "C:\\Windows\\System32", icon: "memory" },
       { label: "C:\\Temp", path: "C:\\Temp", icon: "folder" },
       { label: "C:\\Windows\\Temp", path: "C:\\Windows\\Temp", icon: "folder" },
     ];
@@ -2127,6 +2250,12 @@ function onRemoteRowClick(row: FileBrowserItem, idx: number, ev: MouseEvent) {
 
 function onRemoteRowDblClick(row: FileBrowserItem) {
   if (row.type === "folder") {
+    const realTarget = resolveKnownWindowsJunction(row.path);
+    if (realTarget) {
+      addLog("info", `Atalho do Windows '${row.name}' redirecionado para '${realTarget}'.`);
+      navigateRemote(realTarget);
+      return;
+    }
     navigateRemote(row.path);
   }
 }
@@ -2338,7 +2467,10 @@ async function handleSendToRemote() {
   const selected = localRows.value.filter((r) => localSelectedIds.value.has(r.id));
   if (selected.length === 0) return;
 
-  const targetRemote = remoteCurrentPath.value;
+  const targetRemote = resolveKnownWindowsJunction(remoteCurrentPath.value) || remoteCurrentPath.value;
+  if (targetRemote !== remoteCurrentPath.value) {
+    addLog("info", `Envio redirecionado do atalho '${remoteCurrentPath.value}' para '${targetRemote}'.`);
+  }
   const allDirs: Array<{ parent: string; name: string }> = [];
   const allFiles: Array<{ file: File; destDir: string }> = [];
 
@@ -2496,7 +2628,7 @@ async function processUploadQueue() {
           addLog("warning", `Envio cancelado: '${next.name}'`);
         } else {
           next.status = "failed";
-          next.error = getFileBrowserErrorMessage(err, "Falha no envio do arquivo.");
+          next.error = formatFriendlyTransferError(getFileBrowserErrorMessage(err, "Falha no envio do arquivo."));
           addLog("error", `Erro ao enviar '${next.name}': ${next.error}`);
           notifyError(`Erro ao enviar ${next.name}: ${next.error}`);
         }
@@ -2669,14 +2801,117 @@ async function processDownloadQueue() {
         };
 
         if (next.kind === "archive" && next.archivePaths?.length) {
-          const res = await runArchiveDownloadTransfer(
-            props.agentId,
-            next.archivePaths,
-            next.name,
-            commonOpts,
-          );
-          next.totalBytes = res.bytesWritten || next.totalBytes;
-          next.transferredBytes = next.totalBytes;
+          const prepared = prepareArchivePaths(next.archivePaths);
+          for (const rep of prepared.replaced) {
+            addLog("info", `Atalho do Windows '${rep.from}' resolvido para pasta real '${rep.to}'.`);
+          }
+          let activePaths = prepared.paths;
+          let archiveDone = false;
+          const maxRetries = activePaths.length + 3;
+          let skippedPaths: string[] = [];
+
+          for (let attempt = 0; attempt < maxRetries && !archiveDone; attempt++) {
+            if (activePaths.length === 0) {
+              break;
+            }
+            try {
+              const res = await runArchiveDownloadTransfer(
+                props.agentId,
+                activePaths,
+                next.name,
+                commonOpts,
+              );
+              next.totalBytes = res.bytesWritten || next.totalBytes;
+              next.transferredBytes = next.totalBytes;
+              if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+                addLog(
+                  "warning",
+                  `${res.warnings.length} aviso(s) durante '${next.name}': ${res.warnings.slice(0, 5).join(" | ")}${res.warnings.length > 5 ? " ..." : ""}`,
+                );
+              }
+              archiveDone = true;
+            } catch (archErr) {
+              if (isDownloadAbortError(archErr) || controller.signal.aborted) {
+                throw archErr;
+              }
+              const rawMsg = getFileBrowserErrorMessage(archErr, "");
+              const badSymlink = extractSymlinkPathFromError(rawMsg);
+              if (badSymlink) {
+                const resolvedTarget = resolveKnownWindowsJunction(badSymlink);
+                const badKey = isWindows.value
+                  ? badSymlink.replace(/\\+$/, "").toLowerCase()
+                  : badSymlink;
+                const filtered = activePaths.filter((p) => {
+                  const pKey = isWindows.value ? p.replace(/\\+$/, "").toLowerCase() : p;
+                  return pKey !== badKey;
+                });
+                if (resolvedTarget) {
+                  const targetKey = resolvedTarget.replace(/\\+$/, "").toLowerCase();
+                  const alreadyIn = filtered.some(
+                    (p) => p.replace(/\\+$/, "").toLowerCase() === targetKey,
+                  );
+                  if (!alreadyIn) filtered.push(resolvedTarget);
+                  addLog(
+                    "info",
+                    `Link simbólico '${badSymlink}' substituído pela pasta real '${resolvedTarget}'. Retentando...`,
+                  );
+                } else {
+                  skippedPaths.push(badSymlink);
+                  addLog(
+                    "warning",
+                    `Link simbólico/atalho ignorado na compactação: '${badSymlink}'. Continuando com os demais arquivos...`,
+                  );
+                }
+                if (filtered.length !== activePaths.length || resolvedTarget) {
+                  activePaths = filtered;
+                  continue;
+                }
+              }
+              throw archErr;
+            }
+          }
+
+          if (!archiveDone) {
+            if (skippedPaths.length > 0) {
+              // Fallback: browse inside unknown symlink folder and queue real files inside it
+              let queuedFallback = 0;
+              for (const sp of skippedPaths) {
+                try {
+                  const listing = await fetchAgentFiles(
+                    props.agentId,
+                    sp,
+                    1,
+                    FILE_BROWSER_DEFAULT_PAGE_SIZE,
+                    props.platform || "windows",
+                    "",
+                  );
+                  const items = mapApiItemsToFileBrowserItems(
+                    listing?.items ?? [],
+                    props.platform || "windows",
+                  );
+                  for (const subItem of items) {
+                    if (subItem.type === "file") {
+                      enqueueSingleDownload(subItem, next.localDestDirHandle ?? null);
+                      queuedFallback += 1;
+                    }
+                  }
+                } catch {
+                  // skip unreadable symlink target
+                }
+              }
+              if (queuedFallback > 0) {
+                next.status = "cancelled";
+                addLog(
+                  "warning",
+                  `Pasta de atalho detectada: ${queuedFallback} arquivo(s) real(is) enfileirado(s) individualmente.`,
+                );
+                continue;
+              }
+            }
+            throw new Error(
+              "Os itens selecionados são apenas atalhos/links simbólicos do Windows. Abra a pasta real de destino (ex.: C:\\Users\\Default ou C:\\ProgramData).",
+            );
+          }
         } else if (next.remoteSourcePath) {
           const res = await runFileDownloadTransfer(props.agentId, next.remoteSourcePath, commonOpts);
           next.totalBytes = res.bytesWritten || next.totalBytes;
@@ -2693,7 +2928,7 @@ async function processDownloadQueue() {
           addLog("warning", `Recebimento cancelado: '${next.name}'`);
         } else {
           next.status = "failed";
-          next.error = getFileBrowserErrorMessage(err, "Falha ao baixar arquivo.");
+          next.error = formatFriendlyTransferError(getFileBrowserErrorMessage(err, "Falha ao baixar arquivo."));
           addLog("error", `Erro ao receber '${next.name}': ${next.error}`);
           notifyError(`Erro ao receber ${next.name}: ${next.error}`);
         }

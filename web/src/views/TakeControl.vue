@@ -7,8 +7,10 @@
     :initial-online="status === 'online'"
   />
   <div v-else ref="takeControlRootRef" style="background: #0b1110">
-    <q-bar>
-      <span class="text-caption q-mr-sm">
+    <q-bar
+      style="flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; white-space: nowrap; height: 32px; min-height: 32px; padding: 0 6px"
+    >
+      <span class="text-caption q-mr-xs" style="flex-shrink: 0">
         Status do Agente TRMM:
         <q-badge :color="statusColor" :label="status || '...'" />
       </span>
@@ -16,12 +18,14 @@
         v-if="natsOnline !== null"
         :color="natsOnline ? 'positive' : 'negative'"
         class="q-mr-xs text-caption"
+        style="flex-shrink: 0"
         :label="natsOnline ? 'NATS: Online' : 'NATS: Inacessível'"
       />
       <q-badge
         v-if="meshConnected !== null"
         :color="meshPauseMode === 'permanent' && !meshConnected ? 'deep-orange-7' : meshConnected ? 'teal-7' : 'warning'"
-        class="q-mr-sm text-caption"
+        class="q-mr-xs text-caption"
+        style="flex-shrink: 0"
         :label="
           meshPauseMode === 'permanent' && !meshConnected
             ? 'Mesh: Pausa Permanente (Banco)'
@@ -35,15 +39,15 @@
         v-if="agentPlat === 'windows'"
         dense
         unelevated
-        class="q-mr-md"
+        class="q-mr-xs"
         size="sm"
         no-caps
         split
         :loading="overlayBusy"
         :style="
           overlayActive
-            ? 'background: #283F3B; color: #FFFFFF; border: 1px solid #99DDC8; height: 24px; min-height: 24px; padding: 0 6px'
-            : 'background: #3C504D; color: #FFFFFF; height: 24px; min-height: 24px; padding: 0 6px'
+            ? 'background: #283F3B; color: #FFFFFF; border: 1px solid #99DDC8; height: 24px; min-height: 24px; padding: 0 6px; flex-shrink: 0'
+            : 'background: #3C504D; color: #FFFFFF; height: 24px; min-height: 24px; padding: 0 6px; flex-shrink: 0'
         "
         @click="toggleOverlayChat"
       >
@@ -339,20 +343,22 @@
         </q-list>
       </q-btn-dropdown>
       <q-btn
-        class="q-mr-md"
+        class="q-mr-xs"
         color="indigo-6"
         size="sm"
         label="Conectar RDP (.rdp)"
         icon="desktop_windows"
+        style="flex-shrink: 0; white-space: nowrap"
         :loading="rdpConnecting"
         @click="connectNativeRDP"
       />
       <q-btn
-        class="q-mr-md"
+        class="q-mr-xs"
         color="primary"
         size="sm"
         label="Restart Connection"
         icon="refresh"
+        style="flex-shrink: 0; white-space: nowrap"
         @click="restartMeshService"
       />
       <q-checkbox
@@ -361,7 +367,8 @@
         dense
         dark
         color="teal-4"
-        class="q-mr-md text-caption"
+        class="q-mr-xs text-caption"
+        style="flex-shrink: 0; white-space: nowrap"
         label="Auto-pausar Mesh ao sair"
       >
         <q-tooltip max-width="340px">
@@ -370,11 +377,12 @@
         </q-tooltip>
       </q-checkbox>
       <q-btn-dropdown
-        class="q-mr-md"
+        class="q-mr-xs"
         color="teal-7"
         size="sm"
         label="Modo Banco (Mesh)"
         icon="account_balance"
+        style="flex-shrink: 0; white-space: nowrap"
         split
         @click="pauseMeshForBanking"
       >
@@ -414,11 +422,12 @@
         size="sm"
         label="Recover Connection"
         icon="fas fa-first-aid"
+        style="flex-shrink: 0; white-space: nowrap"
         @click="repairMeshCentral"
       />
       <q-space />
     </q-bar>
-    <div class="q-video relative-position" style="height: calc(100vh - 28px)">
+    <div class="q-video relative-position" style="height: calc(100vh - 32px)">
       <iframe
         v-if="control && (meshConnected !== false || forceShowIframe)"
         ref="meshIframeRef"
