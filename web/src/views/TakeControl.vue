@@ -273,10 +273,10 @@
         no-caps
         split
         size="sm"
-        class="q-mr-md"
+        class="q-mr-xs"
         icon="keyboard"
         label="Win+R"
-        style="background: #334155; color: #FFFFFF; height: 24px; min-height: 24px; padding: 0 6px"
+        style="background: #334155; color: #FFFFFF; height: 24px; min-height: 24px; padding: 0 6px; flex-shrink: 0; white-space: nowrap"
         @click="sendRemoteCombo('win_r')"
       >
         <q-list dense dark style="min-width: 245px; background: #0f172a">
@@ -1098,6 +1098,7 @@ export default {
         if (!frame || !frame.contentWindow || !control.value) return;
         frame.focus();
         frame.contentWindow.postMessage({ type: "suporte_crd_send_combo", combo }, getMeshOrigin());
+        setTimeout(() => focusMeshIframe(false), 120);
       } catch {
         notifyError("Não foi possível enviar o atalho ao computador remoto.");
       }
@@ -1170,6 +1171,15 @@ export default {
       if (!ev || !ev.data || typeof ev.data !== "object") return;
       if (ev.data.type === "suporte_crd_input_disabled") {
         notifyWarning("Marque a caixinha [✓] Entrada no rodapé da tela remota antes de enviar comandos de teclado.");
+      } else if (ev.data.type === "suporte_crd_combo_error") {
+        const reason = ev.data.reason || "";
+        if (reason === "not_connected") {
+          notifyWarning("Aguarde a tela remota terminar de conectar antes de enviar atalhos.");
+        } else if (reason === "no_controller") {
+          notifyError("Não foi possível localizar o controlador de teclado do MeshCentral nesta sessão.");
+        } else {
+          notifyError("Falha ao enviar o atalho ao computador remoto.");
+        }
       }
     }
 
