@@ -294,6 +294,7 @@ export async function runFileUploadTransfer(
 
       const blob = file.slice(offset, offset + chunkSize);
       const end = offset + blob.size - 1;
+      await hasher.waitForCapacity?.();
       hasher.updateBlob(blob);
 
       let chunkRes: FileTransferUploadChunkResponse | null = null;

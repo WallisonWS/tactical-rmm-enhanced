@@ -372,6 +372,16 @@
                     }}
                   </q-tooltip>
                 </q-btn>
+                <q-badge
+                  v-if="localDirHandle"
+                  color="positive"
+                  text-color="white"
+                  class="q-ml-xs"
+                  style="font-size: 10px; font-weight: 600"
+                >
+                  Streaming direto &bull; Sem limite
+                  <q-tooltip>Grava pastas e arquivos direto no disco local sem compactar e sem limite de tamanho</q-tooltip>
+                </q-badge>
               </div>
               <q-input
                 v-model="localSearch"
@@ -880,6 +890,67 @@
               </button>
             </div>
             <div class="row items-center no-wrap q-pr-xs" style="gap: 6px">
+              <template v-if="bottomTab === 'queue'">
+                <div class="row items-center no-wrap tvft-conc-box" title="Quantidade de transferências simultâneas">
+                  <span class="text-caption tvft-muted q-mr-xs" style="font-size: 10.5px">Paralelo:</span>
+                  <button
+                    v-for="n in [1, 2, 3]"
+                    :key="n"
+                    type="button"
+                    class="tvft-conc-btn"
+                    :class="{ 'tvft-conc-btn--active': transferConcurrency === n }"
+                    @click="setTransferConcurrency(n as 1 | 2 | 3)"
+                  >
+                    {{ n }}x
+                  </button>
+                </div>
+                <q-btn
+                  v-if="runningOrQueuedCount > 0"
+                  dense
+                  flat
+                  no-caps
+                  size="xs"
+                  icon="pause"
+                  color="amber-7"
+                  label="Pausar"
+                  @click="pauseAllActiveJobs"
+                >
+                  <q-tooltip>Pausar transferências ativas (mantém progresso para retomar depois)</q-tooltip>
+                </q-btn>
+                <q-btn
+                  v-if="pausedJobsCount > 0"
+                  dense
+                  flat
+                  no-caps
+                  size="xs"
+                  icon="play_arrow"
+                  color="positive"
+                  :label="`Retomar (${pausedJobsCount})`"
+                  @click="resumeAllPausedJobs"
+                />
+                <q-btn
+                  v-if="failedJobsCount > 0"
+                  dense
+                  flat
+                  no-caps
+                  size="xs"
+                  icon="refresh"
+                  color="light-blue-5"
+                  :label="`Tentar falhos (${failedJobsCount})`"
+                  @click="retryAllFailedJobs"
+                />
+                <q-btn
+                  v-if="runningOrQueuedCount > 0 || pausedJobsCount > 0"
+                  dense
+                  flat
+                  no-caps
+                  size="xs"
+                  icon="stop_circle"
+                  color="negative"
+                  label="Cancelar fila"
+                  @click="cancelAllPendingJobs"
+                />
+              </template>
               <q-btn
                 v-if="bottomTab === 'log' && eventLog.length > 0"
                 dense
@@ -892,14 +963,41 @@
             </div>
           </div>
 
+          <!-- Remote Recursive Folder Scan Banner -->
+          <div
+            v-if="remoteScanActive"
+            class="tvft-scan-banner row items-center justify-between no-wrap q-px-sm q-py-xs"
+          >
+            <div class="row items-center no-wrap col" style="gap: 8px; min-width: 0">
+              <q-spinner-dots color="light-blue-4" size="18px" />
+              <span class="text-caption ellipsis">
+                Mapeando pasta remota (sem limite): <b>{{ remoteScanStats.files }}</b> arquivo(s)
+                ({{ formatSize(remoteScanStats.bytes) }}) em <b>{{ remoteScanStats.folders }}</b> pasta(s)
+                <span v-if="remoteScanStats.currentDir" class="tvft-muted">
+                  &mdash; {{ remoteScanStats.currentDir }}
+                </span>
+              </span>
+            </div>
+            <q-btn
+              dense
+              flat
+              no-caps
+              size="xs"
+              color="negative"
+              icon="close"
+              label="Cancelar mapeamento"
+              @click="cancelRemoteScan"
+            />
+          </div>
+
           <!-- Queue List -->
           <div v-if="bottomTab === 'queue'" class="tvft-bottom-content">
-            <div v-if="jobs.length === 0" class="flex flex-center fit text-caption tvft-muted">
+            <div v-if="jobs.length === 0 && !remoteScanActive" class="flex flex-center fit text-caption tvft-muted">
               Não há trabalhos na fila
             </div>
             <table v-else class="tvft-queue-table">
               <tbody>
-                <tr v-for="job in jobs" :key="job.id">
+                <tr v-for="job in displayedJobs" :key="job.id">
                   <td style="width: 28px; text-align: center">
                     <q-icon
                       :name="job.direction === 'upload' ? 'east' : 'west'"
@@ -907,7 +1005,7 @@
                       size="15px"
                     />
                   </td>
-                  <td style="max-width: 260px">
+                  <td style="max-width: 250px">
                     <div class="ellipsis text-caption text-weight-medium" :title="job.name">
                       {{ job.name }}
                     </div>
@@ -915,7 +1013,7 @@
                       {{ job.destinationLabel }}
                     </div>
                   </td>
-                  <td style="width: 170px">
+                  <td style="width: 155px">
                     <q-linear-progress
                       :value="job.totalBytes > 0 ? Math.min(1, job.transferredBytes / job.totalBytes) : job.status === 'completed' ? 1 : 0"
                       :indeterminate="job.status === 'initializing' || job.status === 'completing'"
@@ -924,22 +1022,71 @@
                       rounded
                     />
                   </td>
-                  <td style="width: 140px; font-size: 11px; white-space: nowrap">
+                  <td style="width: 185px; font-size: 11px; white-space: nowrap">
                     <span v-if="job.totalBytes > 0">
                       {{ formatSize(job.transferredBytes) }} / {{ formatSize(job.totalBytes) }}
                     </span>
                     <span v-else>{{ job.transferredBytes > 0 ? formatSize(job.transferredBytes) : "—" }}</span>
                     <span v-if="job.speedLabel && isJobActive(job.status)" class="tvft-muted q-ml-xs">
-                      ({{ job.speedLabel }})
+                      ({{ job.speedLabel }}<template v-if="job.etaLabel"> &bull; {{ job.etaLabel }}</template>)
                     </span>
                   </td>
-                  <td style="width: 145px; font-size: 11px">
+                  <td style="width: 130px; font-size: 11px">
                     <q-badge :color="jobBadgeColor(job.status)" :label="jobStatusLabel(job)" />
                     <q-tooltip v-if="job.error">{{ job.error }}</q-tooltip>
                   </td>
-                  <td style="width: 40px; text-align: right">
+                  <td style="width: 112px; text-align: right; white-space: nowrap">
                     <q-btn
-                      v-if="isJobActive(job.status) || job.status === 'queued'"
+                      v-if="job.status === 'failed' && job.kind === 'archive' && job.archiveSourceItems?.length && supportsDirectoryPicker"
+                      dense
+                      unelevated
+                      no-caps
+                      size="xs"
+                      color="positive"
+                      label="Copiar Direto"
+                      class="q-mr-xs"
+                      @click="convertFailedArchiveToDirectCopy(job)"
+                    >
+                      <q-tooltip>Baixar pasta diretamente sem compactar e sem limite de tamanho</q-tooltip>
+                    </q-btn>
+                    <q-btn
+                      v-if="job.status === 'running' || job.status === 'initializing'"
+                      dense
+                      flat
+                      round
+                      size="xs"
+                      icon="pause"
+                      color="amber-7"
+                      @click="pauseJob(job)"
+                    >
+                      <q-tooltip>Pausar (mantém progresso)</q-tooltip>
+                    </q-btn>
+                    <q-btn
+                      v-if="job.status === 'paused'"
+                      dense
+                      flat
+                      round
+                      size="xs"
+                      icon="play_arrow"
+                      color="positive"
+                      @click="resumeJob(job)"
+                    >
+                      <q-tooltip>Retomar de onde parou</q-tooltip>
+                    </q-btn>
+                    <q-btn
+                      v-if="job.status === 'failed' || job.status === 'cancelled'"
+                      dense
+                      flat
+                      round
+                      size="xs"
+                      icon="refresh"
+                      color="light-blue-5"
+                      @click="retryJob(job)"
+                    >
+                      <q-tooltip>Tentar novamente</q-tooltip>
+                    </q-btn>
+                    <q-btn
+                      v-if="isJobActive(job.status) || job.status === 'queued' || job.status === 'paused'"
                       dense
                       flat
                       round
@@ -962,6 +1109,15 @@
                     >
                       <q-tooltip>Remover da fila</q-tooltip>
                     </q-btn>
+                  </td>
+                </tr>
+                <tr v-if="hiddenQueueJobsCount > 0">
+                  <td colspan="6" class="text-center text-caption tvft-muted q-py-xs">
+                    Mostrando {{ displayedJobs.length }} de {{ jobs.length }} itens na fila
+                    ({{ hiddenQueueJobsCount }} adicionais ocultos para manter desempenho)
+                    <button type="button" class="tvft-link-btn q-ml-sm" @click="queueDisplayLimit += 200">
+                      Mostrar mais
+                    </button>
                   </td>
                 </tr>
               </tbody>
@@ -988,12 +1144,18 @@
 
         <!-- TeamViewer-style Footer -->
         <div class="tvft-footer row items-center justify-between no-wrap q-px-sm">
-          <span class="text-caption tvft-muted">
+          <span class="text-caption tvft-muted ellipsis">
             {{ formatSize(totalBytesDone) }} / {{ formatSize(totalBytesPlanned) }}
+            <template v-if="overallTransferSummary">
+              &bull; {{ overallTransferSummary }}
+            </template>
           </span>
           <div class="row items-center no-wrap" style="gap: 12px">
             <span class="text-caption tvft-muted">
               {{ completedJobsCount }} de {{ jobs.length }} trabalho(s) concluído(s)
+              <span v-if="failedJobsCount > 0" class="text-negative text-weight-medium">
+                &bull; {{ failedJobsCount }} erro(s)
+              </span>
             </span>
             <button
               type="button"
@@ -1141,31 +1303,39 @@
 
     <!-- Download Destination Choice (when no local folder is open and multiple items/folders selected) -->
     <q-dialog v-model="receiveChoiceOpen" persistent>
-      <q-card style="min-width: 400px">
+      <q-card style="min-width: 440px; max-width: 540px">
         <q-card-section class="q-pb-sm">
-          <div class="text-subtitle2 text-weight-bold">Onde salvar os arquivos recebidos?</div>
+          <div class="text-subtitle2 text-weight-bold">Como deseja receber os arquivos?</div>
           <div class="text-body2 q-mt-xs">
-            Você selecionou {{ receiveChoiceLabel }} sem uma pasta local aberta.
+            Você selecionou <b>{{ receiveChoiceLabel }}</b> sem uma pasta local aberta.
+          </div>
+          <div class="text-caption text-grey-5 q-mt-sm">
+            <b>Escolher Pasta Local (Recomendado):</b> copia toda a estrutura de pastas e arquivos
+            em streaming direto para o seu disco &mdash; <b>sem limite de tamanho (7 GB, 50 GB, 100 GB+)</b>,
+            sem ocupar disco temporário na máquina remota e com pausa/retomada.
+          </div>
+          <div class="text-caption text-grey-6 q-mt-xs">
+            <b>Baixar em .ZIP:</b> compacta tudo em um único arquivo na máquina remota (ideal para pastas pequenas).
           </div>
         </q-card-section>
         <q-card-actions align="right">
           <q-btn flat no-caps label="Cancelar" @click="resolveReceiveChoice('cancel')" />
+          <q-btn
+            unelevated
+            no-caps
+            color="light-blue-8"
+            icon="folder_zip"
+            label="Baixar em .ZIP"
+            @click="resolveReceiveChoice('zip')"
+          />
           <q-btn
             v-if="supportsDirectoryPicker"
             unelevated
             no-caps
             color="positive"
             icon="folder_open"
-            label="Escolher Pasta Local"
+            label="Escolher Pasta Local (Sem limite)"
             @click="resolveReceiveChoice('folder')"
-          />
-          <q-btn
-            unelevated
-            no-caps
-            color="light-blue-7"
-            icon="folder_zip"
-            label="Baixar em .ZIP"
-            @click="resolveReceiveChoice('zip')"
           />
         </q-card-actions>
       </q-card>
@@ -1190,12 +1360,20 @@ import {
   cancelAgentFileUpload,
   checkAgentExistingNames,
 } from "@/api/filebrowser";
-import { FILE_TRANSFER_DEFAULT_CHUNK_SIZE } from "@/constants/fileTransfer";
+import {
+  FILE_TRANSFER_DEFAULT_CHUNK_SIZE,
+  FILE_TRANSFER_LARGE_FILE_THRESHOLD_BYTES,
+  FILE_TRANSFER_MAX_CHUNK_SIZE,
+} from "@/constants/fileTransfer";
 import {
   isAbortError as isDownloadAbortError,
   runArchiveDownloadTransfer,
   runFileDownloadTransfer,
 } from "@/services/fileTransfer/download";
+import {
+  canPickDownloadSaveFile,
+  pickDownloadSaveHandle,
+} from "@/services/fileTransfer/resume";
 import {
   isAbortError as isUploadAbortError,
   runFileUploadTransfer,
@@ -1221,6 +1399,10 @@ interface LocalFsHandle {
 interface LocalFileHandle extends LocalFsHandle {
   kind: "file";
   getFile(): Promise<File>;
+  createWritable?(): Promise<{
+    write(data: ArrayBuffer | Uint8Array): Promise<void>;
+    close(): Promise<void>;
+  }>;
 }
 
 interface LocalDirHandle extends LocalFsHandle {
@@ -1250,6 +1432,7 @@ type JobStatus =
   | "queued"
   | "initializing"
   | "running"
+  | "paused"
   | "completing"
   | "completed"
   | "failed"
@@ -1265,8 +1448,11 @@ interface TransferJob {
   transferredBytes: number;
   totalBytes: number;
   speedLabel: string;
+  etaLabel: string;
+  bytesPerSec: number;
   error: string;
   sessionId?: string;
+  chunkSize?: number;
   // Upload payload
   file?: File;
   remoteDestDir?: string;
@@ -1274,9 +1460,14 @@ interface TransferJob {
   // Download payload
   remoteSourcePath?: string;
   archivePaths?: string[];
+  archiveSourceItems?: FileBrowserItem[];
   localDestDirHandle?: LocalDirHandle | null;
+  targetFileHandle?: FileSystemFileHandle;
+  localConflictPolicy?: "skip" | "replace";
+  isEmptyFile?: boolean;
   // Speed tracking
   startedAtMs?: number;
+  resumeBaseBytes?: number;
 }
 
 interface EventLogEntry {
@@ -1372,13 +1563,19 @@ function extractSymlinkPathFromError(msg: string): string | null {
 function formatFriendlyTransferError(raw: string): string {
   const msg = (raw || "").trim();
   if (/symbolic links cannot be archived/i.test(msg)) {
-    return `${msg} — Link simbólico/atalho do Windows não pode ser compactado diretamente. Use o destino real (ex.: C:\\Users\\Default ou C:\\ProgramData).`;
+    return `${msg} — Link simbólico/atalho do Windows não pode ser compactado diretamente. Use 'Abrir Pasta' para cópia direta ou abra o destino real (ex.: C:\\Users\\Default ou C:\\ProgramData).`;
   }
   if (/archive exceeds maximum size/i.test(msg)) {
-    return "A pasta excede o limite de compactação ZIP (4 GB). Abra a pasta e transfira subpastas ou arquivos menores.";
+    return "A pasta excede o limite de compactação .ZIP do agente remoto. Use 'Copiar Direto' ou abra uma pasta local ('Abrir Pasta') para copiar direto em streaming sem limite de tamanho.";
   }
   if (/archive exceeds maximum file count/i.test(msg)) {
-    return "A pasta excede o limite de 10.000 arquivos no ZIP. Abra a pasta e transfira subpastas menores.";
+    return "A pasta excede o limite de quantidade de arquivos do .ZIP. Use 'Copiar Direto' ou abra uma pasta local ('Abrir Pasta') para copiar sem limite de arquivos.";
+  }
+  if (/insufficient disk space/i.test(msg)) {
+    return "Espaço livre insuficiente no disco do computador remoto para gerar o .ZIP. Use 'Abrir Pasta' / 'Copiar Direto' para transferir sem criar arquivo temporário no PC remoto.";
+  }
+  if (/source file is empty|empty or invalid file/i.test(msg)) {
+    return "Arquivo vazio (0 bytes).";
   }
   if (/path is a symlink/i.test(msg)) {
     return "Este item é um link simbólico/atalho do sistema. Abra a pasta de destino real para transferir o arquivo.";
@@ -1390,6 +1587,48 @@ function formatFriendlyTransferError(raw: string): string {
     return "Arquivo ou pasta não encontrado no computador remoto.";
   }
   return msg || "Falha ao transferir arquivo.";
+}
+
+function pickOptimalChunkSize(sizeBytes: number): number {
+  if (sizeBytes <= 0 || sizeBytes >= FILE_TRANSFER_LARGE_FILE_THRESHOLD_BYTES) {
+    return FILE_TRANSFER_MAX_CHUNK_SIZE;
+  }
+  return FILE_TRANSFER_DEFAULT_CHUNK_SIZE;
+}
+
+function sanitizeLocalEntryName(rawName: string): string {
+  const cleaned = (rawName || "item")
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, "_")
+    .replace(/[. ]+$/, "")
+    .trim();
+  return cleaned || "item";
+}
+
+const WINDOWS_LEGACY_LOOP_JUNCTIONS = new Set([
+  "application data",
+  "cookies",
+  "local settings",
+  "my documents",
+  "nethood",
+  "printhood",
+  "recent",
+  "sendto",
+  "start menu",
+  "templates",
+  "dados de aplicativos",
+  "configuracoes locais",
+  "meus documentos",
+  "ambiente de rede",
+  "ambiente de impressao",
+  "menu iniciar",
+  "modelos",
+]);
+
+function isLikelyWindowsLoopJunction(item: FileBrowserItem): boolean {
+  if (!isWindows.value || item.type !== "folder") return false;
+  if (!item.hidden && !item.system) return false;
+  const clean = stripDiacritics(item.name.trim().toLowerCase());
+  return WINDOWS_LEGACY_LOOP_JUNCTIONS.has(clean);
 }
 
 // Feature detection for native folder browsing (Edge/Chrome on HTTPS)
@@ -1536,10 +1775,22 @@ const bottomTab = ref<"queue" | "log">("queue");
 const jobs = ref<TransferJob[]>([]);
 const eventLog = ref<EventLogEntry[]>([]);
 const logScrollRef = ref<HTMLElement | null>(null);
+const transferConcurrency = ref<1 | 2 | 3>(2);
+const queueDisplayLimit = ref(150);
+const remoteScanActive = ref(false);
+const remoteScanStats = ref<{ files: number; folders: number; bytes: number; currentDir: string }>({
+  files: 0,
+  folders: 0,
+  bytes: 0,
+  currentDir: "",
+});
+let remoteScanAbortController: AbortController | null = null;
 let logSeq = 0;
 let jobSeq = 0;
-let uploadRunnerActive = false;
-let downloadRunnerActive = false;
+let activeUploadWorkers = 0;
+let activeDownloadWorkers = 0;
+let uploadNeedsRemoteRefresh = false;
+let downloadNeedsLocalRefresh = false;
 const abortControllers = new Map<string, AbortController>();
 const abortIntents = new Map<string, TransferAbortIntent>();
 
@@ -1591,11 +1842,37 @@ function formatSize(bytes: number): string {
   return bytes2Human(bytes);
 }
 
-function formatSpeed(bytesDone: number, startedAtMs?: number): string {
-  if (!startedAtMs || bytesDone <= 0) return "";
+function computeSpeedMetrics(
+  bytesDone: number,
+  totalBytes: number,
+  startedAtMs?: number,
+  resumeBaseBytes = 0,
+): { bytesPerSec: number; speedLabel: string; etaLabel: string } {
+  if (!startedAtMs) return { bytesPerSec: 0, speedLabel: "", etaLabel: "" };
+  const deltaBytes = Math.max(0, bytesDone - resumeBaseBytes);
   const elapsedSec = (Date.now() - startedAtMs) / 1000;
-  if (elapsedSec < 0.3) return "";
-  return `${bytes2Human(bytesDone / elapsedSec)}/s`;
+  if (deltaBytes <= 0 || elapsedSec < 0.35) {
+    return { bytesPerSec: 0, speedLabel: "", etaLabel: "" };
+  }
+  const bytesPerSec = deltaBytes / elapsedSec;
+  const speedLabel = `${bytes2Human(bytesPerSec)}/s`;
+  let etaLabel = "";
+  if (totalBytes > bytesDone && bytesPerSec > 0) {
+    etaLabel = formatEta((totalBytes - bytesDone) / bytesPerSec);
+  }
+  return { bytesPerSec, speedLabel, etaLabel };
+}
+
+function formatEta(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const totalSec = Math.ceil(seconds);
+  if (totalSec < 60) return `~${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins < 60) return secs > 0 ? `~${mins}m ${secs}s` : `~${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `~${hrs}h ${remMins}m` : `~${hrs}h`;
 }
 
 function fileExtension(name: string): string {
@@ -1759,13 +2036,49 @@ function isJobTerminal(status: JobStatus): boolean {
   return status === "completed" || status === "failed" || status === "cancelled";
 }
 
-const activeJobsCount = computed(() => jobs.value.filter((j) => isJobActive(j.status) || j.status === "queued").length);
+const activeJobsCount = computed(
+  () => jobs.value.filter((j) => isJobActive(j.status) || j.status === "queued").length,
+);
+const runningOrQueuedCount = computed(
+  () => jobs.value.filter((j) => isJobActive(j.status) || j.status === "queued").length,
+);
+const pausedJobsCount = computed(() => jobs.value.filter((j) => j.status === "paused").length);
+const failedJobsCount = computed(() => jobs.value.filter((j) => j.status === "failed").length);
 const completedJobsCount = computed(() => jobs.value.filter((j) => j.status === "completed").length);
 const finishedJobsCount = computed(() => jobs.value.filter((j) => isJobTerminal(j.status)).length);
 const totalBytesPlanned = computed(() => jobs.value.reduce((s, j) => s + (j.totalBytes || 0), 0));
 const totalBytesDone = computed(() =>
   jobs.value.reduce((s, j) => s + (j.status === "completed" ? j.totalBytes || j.transferredBytes : j.transferredBytes), 0),
 );
+
+const overallTransferSummary = computed(() => {
+  const activeSpeed = jobs.value
+    .filter((j) => j.status === "running" && j.bytesPerSec > 0)
+    .reduce((sum, j) => sum + j.bytesPerSec, 0);
+  if (activeSpeed <= 0) return "";
+  const remaining = Math.max(0, totalBytesPlanned.value - totalBytesDone.value);
+  const eta = remaining > 0 ? formatEta(remaining / activeSpeed) : "";
+  return eta ? `${bytes2Human(activeSpeed)}/s • ${eta} restantes` : `${bytes2Human(activeSpeed)}/s`;
+});
+
+const displayedJobs = computed(() => {
+  const active: TransferJob[] = [];
+  const paused: TransferJob[] = [];
+  const failed: TransferJob[] = [];
+  const queued: TransferJob[] = [];
+  const done: TransferJob[] = [];
+  for (const j of jobs.value) {
+    if (isJobActive(j.status)) active.push(j);
+    else if (j.status === "paused") paused.push(j);
+    else if (j.status === "failed") failed.push(j);
+    else if (j.status === "queued") queued.push(j);
+    else done.push(j);
+  }
+  const ordered = [...active, ...paused, ...failed, ...queued, ...done.reverse()];
+  return ordered.slice(0, queueDisplayLimit.value);
+});
+
+const hiddenQueueJobsCount = computed(() => Math.max(0, jobs.value.length - displayedJobs.value.length));
 
 watch(activeJobsCount, (n) => {
   emit("update:activeCount", n);
@@ -1774,12 +2087,14 @@ watch(activeJobsCount, (n) => {
 function jobProgressColor(status: JobStatus): string {
   if (status === "completed") return "positive";
   if (status === "failed") return "negative";
+  if (status === "paused") return "amber-7";
   if (status === "cancelled") return "grey-6";
   return "light-blue-5";
 }
 function jobBadgeColor(status: JobStatus): string {
   if (status === "completed") return "positive";
   if (status === "failed") return "negative";
+  if (status === "paused") return "amber-8";
   if (status === "cancelled") return "grey-7";
   if (status === "queued") return "blue-grey-6";
   return "light-blue-7";
@@ -1788,10 +2103,18 @@ function jobStatusLabel(job: TransferJob): string {
   if (job.status === "queued") return "Na fila";
   if (job.status === "initializing") return "Preparando...";
   if (job.status === "running") return job.direction === "upload" ? "Enviando..." : "Recebendo...";
+  if (job.status === "paused") return "Pausado";
   if (job.status === "completing") return "Finalizando...";
   if (job.status === "completed") return "Concluído";
   if (job.status === "cancelled") return "Cancelado";
   return "Erro";
+}
+
+function setTransferConcurrency(n: 1 | 2 | 3) {
+  transferConcurrency.value = n;
+  addLog("info", `Transferências paralelas ajustadas para ${n}x.`);
+  processUploadQueue();
+  processDownloadQueue();
 }
 function logIcon(level: EventLogEntry["level"]): string {
   if (level === "success") return "check_circle";
@@ -2557,9 +2880,9 @@ async function enqueueUploadsForFolder(
     }
   }
 
-  let queued = 0;
+  const batch: TransferJob[] = [];
   for (const e of filteredEntries) {
-    jobs.value.unshift({
+    batch.push({
       id: `job-${++jobSeq}`,
       direction: "upload",
       kind: "file",
@@ -2569,79 +2892,386 @@ async function enqueueUploadsForFolder(
       transferredBytes: 0,
       totalBytes: e.file.size,
       speedLabel: "",
+      etaLabel: "",
+      bytesPerSec: 0,
       error: "",
+      chunkSize: pickOptimalChunkSize(e.file.size),
       file: e.file,
       remoteDestDir: e.destDir,
       conflictPolicy,
+      isEmptyFile: e.file.size === 0,
     });
-    queued += 1;
+  }
+  if (batch.length > 0) {
+    jobs.value.push(...batch);
   }
   bottomTab.value = "queue";
-  addLog("info", `${queued} arquivo(s) adicionado(s) à fila de envio para ${remoteCurrentPath.value}.`);
-  void processUploadQueue();
+  addLog(
+    "info",
+    `${batch.length} arquivo(s) adicionado(s) à fila de envio para ${remoteCurrentPath.value} (paralelo ${transferConcurrency.value}x).`,
+  );
+  processUploadQueue();
 }
 
-async function processUploadQueue() {
-  if (uploadRunnerActive) return;
-  uploadRunnerActive = true;
-  let needsRemoteRefresh = false;
+function processUploadQueue() {
+  while (activeUploadWorkers < transferConcurrency.value) {
+    const next = jobs.value.find((j) => j.direction === "upload" && j.status === "queued");
+    if (!next) break;
+    next.status = "initializing";
+    activeUploadWorkers += 1;
+    void runUploadWorker(next).finally(() => {
+      activeUploadWorkers = Math.max(0, activeUploadWorkers - 1);
+      if (activeUploadWorkers === 0 && uploadNeedsRemoteRefresh && remoteMode.value === "new" && remoteCurrentPath.value) {
+        uploadNeedsRemoteRefresh = false;
+        void loadRemoteDir(remoteCurrentPath.value, { preserveHistory: true });
+      }
+      processUploadQueue();
+    });
+  }
+}
+
+async function runUploadWorker(initialJob: TransferJob) {
+  let current: TransferJob | undefined = initialJob;
+  while (current) {
+    await executeUploadJob(current);
+    if (activeUploadWorkers > transferConcurrency.value) {
+      break;
+    }
+    current = jobs.value.find((j) => j.direction === "upload" && j.status === "queued");
+    if (current) current.status = "initializing";
+  }
+}
+
+async function executeUploadJob(job: TransferJob) {
+  if (!job.file || !job.remoteDestDir) {
+    job.status = "failed";
+    job.error = "Origem ou destino de envio ausente.";
+    return;
+  }
+
+  if (job.file.size === 0 || job.isEmptyFile) {
+    job.status = "failed";
+    job.error = "Arquivo vazio (0 bytes) não pode ser enviado pelo protocolo do agente.";
+    addLog("warning", `Arquivo vazio (0 B) ignorado no envio: '${job.name}'.`);
+    return;
+  }
+
+  const controller = new AbortController();
+  const intent: TransferAbortIntent = { mode: "cancel" };
+  abortControllers.set(job.id, controller);
+  abortIntents.set(job.id, intent);
+
+  job.startedAtMs = Date.now();
+  job.resumeBaseBytes = job.transferredBytes || 0;
+  job.error = "";
+  const chunkSize = job.chunkSize || pickOptimalChunkSize(job.file.size);
+  addLog(
+    "info",
+    `${job.sessionId ? "Retomando envio" : "Enviando"} '${job.name}' (${formatSize(job.file.size)}) para ${job.remoteDestDir}...`,
+  );
 
   try {
-    while (true) {
-      const next = [...jobs.value].reverse().find((j) => j.direction === "upload" && j.status === "queued");
-      if (!next || !next.file || !next.remoteDestDir) break;
-
-      const controller = new AbortController();
-      const intent: TransferAbortIntent = { mode: "cancel" };
-      abortControllers.set(next.id, controller);
-      abortIntents.set(next.id, intent);
-
-      next.status = "initializing";
-      next.startedAtMs = Date.now();
-      next.error = "";
-      addLog("info", `Enviando '${next.name}' para ${next.remoteDestDir}...`);
-
-      try {
-        await runFileUploadTransfer(props.agentId, next.file, next.remoteDestDir, {
-          signal: controller.signal,
-          abortIntent: intent,
-          chunkSize: FILE_TRANSFER_DEFAULT_CHUNK_SIZE,
-          conflictPolicy: next.conflictPolicy ?? "replace",
-          onSession: (sid) => {
-            next.sessionId = sid;
-          },
-          onProgress: (p) => {
-            next.status = "running";
-            next.transferredBytes = p.committedOffset || p.acceptedOffset || 0;
-            next.totalBytes = p.totalSize || next.totalBytes;
-            next.speedLabel = formatSpeed(next.transferredBytes, next.startedAtMs);
-          },
-        });
-        next.status = "completed";
-        next.transferredBytes = next.totalBytes;
-        next.speedLabel = "";
-        needsRemoteRefresh = true;
-        addLog("success", `Enviado com sucesso: '${next.name}' (${formatSize(next.totalBytes)})`);
-      } catch (err) {
-        if (isUploadAbortError(err) || controller.signal.aborted) {
-          next.status = "cancelled";
-          addLog("warning", `Envio cancelado: '${next.name}'`);
-        } else {
-          next.status = "failed";
-          next.error = formatFriendlyTransferError(getFileBrowserErrorMessage(err, "Falha no envio do arquivo."));
-          addLog("error", `Erro ao enviar '${next.name}': ${next.error}`);
-          notifyError(`Erro ao enviar ${next.name}: ${next.error}`);
-        }
-      } finally {
-        abortControllers.delete(next.id);
-        abortIntents.delete(next.id);
+    await runFileUploadTransfer(props.agentId, job.file, job.remoteDestDir, {
+      signal: controller.signal,
+      abortIntent: intent,
+      chunkSize,
+      knownSessionId: job.sessionId,
+      conflictPolicy: job.conflictPolicy ?? "replace",
+      onSession: (sid) => {
+        job.sessionId = sid;
+      },
+      onProgress: (p) => {
+        job.status = "running";
+        job.transferredBytes = p.committedOffset || p.acceptedOffset || 0;
+        job.totalBytes = p.totalSize || job.totalBytes;
+        const m = computeSpeedMetrics(
+          job.transferredBytes,
+          job.totalBytes,
+          job.startedAtMs,
+          job.resumeBaseBytes || 0,
+        );
+        job.bytesPerSec = m.bytesPerSec;
+        job.speedLabel = m.speedLabel;
+        job.etaLabel = m.etaLabel;
+      },
+    });
+    job.status = "completed";
+    job.transferredBytes = job.totalBytes;
+    job.speedLabel = "";
+    job.etaLabel = "";
+    job.bytesPerSec = 0;
+    job.sessionId = undefined;
+    uploadNeedsRemoteRefresh = true;
+    addLog("success", `Enviado com sucesso: '${job.name}' (${formatSize(job.totalBytes)})`);
+  } catch (err) {
+    if (isUploadAbortError(err) || controller.signal.aborted) {
+      if (intent.mode === "pause") {
+        job.status = "paused";
+        job.speedLabel = "";
+        job.etaLabel = "";
+        job.bytesPerSec = 0;
+        addLog("info", `Envio pausado: '${job.name}' (${formatSize(job.transferredBytes)} / ${formatSize(job.totalBytes)})`);
+      } else {
+        job.status = "cancelled";
+        job.speedLabel = "";
+        job.etaLabel = "";
+        job.bytesPerSec = 0;
+        job.sessionId = undefined;
+        addLog("warning", `Envio cancelado: '${job.name}'`);
       }
+    } else {
+      job.status = "failed";
+      job.speedLabel = "";
+      job.etaLabel = "";
+      job.bytesPerSec = 0;
+      job.error = formatFriendlyTransferError(getFileBrowserErrorMessage(err, "Falha no envio do arquivo."));
+      addLog("error", `Erro ao enviar '${job.name}': ${job.error}`);
+      notifyError(`Erro ao enviar ${job.name}: ${job.error}`);
     }
   } finally {
-    uploadRunnerActive = false;
-    if (needsRemoteRefresh && remoteMode.value === "new" && remoteCurrentPath.value) {
-      await loadRemoteDir(remoteCurrentPath.value, { preserveHistory: true });
+    abortControllers.delete(job.id);
+    abortIntents.delete(job.id);
+  }
+}
+
+// Remote recursive scanner for unlimited direct Folder -> Folder download
+const REMOTE_SCAN_PAGE_SIZE = 1000;
+const REMOTE_SCAN_MAX_DEPTH = 64;
+
+function cancelRemoteScan() {
+  remoteScanAbortController?.abort();
+}
+
+async function listAllRemoteDirItems(
+  dirPath: string,
+  signal: AbortSignal,
+): Promise<FileBrowserItem[]> {
+  const all: FileBrowserItem[] = [];
+  const seenIds = new Set<string>();
+  let page = 1;
+  while (page <= 1000) {
+    if (signal.aborted) {
+      throw new DOMException("Mapeamento cancelado", "AbortError");
     }
+    const data = await fetchAgentFiles(
+      props.agentId,
+      dirPath,
+      page,
+      REMOTE_SCAN_PAGE_SIZE,
+      props.platform || "windows",
+      "",
+    );
+    const mapped = mapApiItemsToFileBrowserItems(data?.items ?? [], props.platform || "windows");
+    for (const item of mapped) {
+      if (!seenIds.has(item.id)) {
+        seenIds.add(item.id);
+        all.push(item);
+      }
+    }
+    if (!data?.has_more || mapped.length === 0) {
+      break;
+    }
+    page += 1;
+  }
+  return all;
+}
+
+interface ScannedRemoteFileEntry {
+  item: FileBrowserItem;
+  localDestDirHandle: LocalDirHandle;
+  localDisplayLabel: string;
+}
+
+async function enqueueDirectFolderDownload(
+  selected: FileBrowserItem[],
+  baseDestHandle: LocalDirHandle,
+  baseDisplayPath: string,
+  conflictPolicy: "replace" | "skip",
+) {
+  if (remoteScanActive.value) {
+    notifyWarning("Já existe um mapeamento de pasta remota em andamento.");
+    return;
+  }
+  const controller = new AbortController();
+  remoteScanAbortController = controller;
+  remoteScanActive.value = true;
+  remoteScanStats.value = { files: 0, folders: 0, bytes: 0, currentDir: "" };
+  bottomTab.value = "queue";
+
+  const visitedDirs = new Set<string>();
+  const collectedFiles: ScannedRemoteFileEntry[] = [];
+  let createdFolders = 0;
+  let skippedDirs = 0;
+
+  const walkRemoteFolder = async (
+    remoteDirPath: string,
+    localDir: LocalDirHandle,
+    localRelLabel: string,
+    depth: number,
+  ) => {
+    if (controller.signal.aborted) {
+      throw new DOMException("Mapeamento cancelado", "AbortError");
+    }
+    if (depth > REMOTE_SCAN_MAX_DEPTH) {
+      skippedDirs += 1;
+      addLog("warning", `Profundidade máxima (${REMOTE_SCAN_MAX_DEPTH}) atingida em '${remoteDirPath}'.`);
+      return;
+    }
+
+    const resolvedDir = resolveKnownWindowsJunction(remoteDirPath) || remoteDirPath;
+    if (resolvedDir !== remoteDirPath) {
+      addLog("info", `Atalho do Windows '${remoteDirPath}' redirecionado para '${resolvedDir}'.`);
+    }
+    const dirKey = isWindows.value
+      ? normalizeAgentListPath(resolvedDir, "windows").replace(/\\+$/, "").toLowerCase()
+      : resolvedDir.replace(/\/+$/, "");
+    if (visitedDirs.has(dirKey)) {
+      return;
+    }
+    visitedDirs.add(dirKey);
+
+    remoteScanStats.value = {
+      ...remoteScanStats.value,
+      currentDir: resolvedDir,
+    };
+
+    let children: FileBrowserItem[];
+    try {
+      children = await listAllRemoteDirItems(resolvedDir, controller.signal);
+    } catch (err) {
+      if (isDownloadAbortError(err) || controller.signal.aborted) {
+        throw err;
+      }
+      skippedDirs += 1;
+      const reason = getFileBrowserErrorMessage(err, "acesso negado");
+      addLog("warning", `Pasta ignorada durante mapeamento ('${resolvedDir}'): ${reason}`);
+      return;
+    }
+
+    for (const child of children) {
+      if (controller.signal.aborted) {
+        throw new DOMException("Mapeamento cancelado", "AbortError");
+      }
+      if (child.type === "folder") {
+        if (isLikelyWindowsLoopJunction(child)) {
+          skippedDirs += 1;
+          addLog("info", `Atalho legado do Windows ignorado para evitar loop: '${child.path}'.`);
+          continue;
+        }
+        const safeSubName = sanitizeLocalEntryName(child.name);
+        try {
+          const nextLocalDir = await localDir.getDirectoryHandle(safeSubName, { create: true });
+          createdFolders += 1;
+          remoteScanStats.value = {
+            ...remoteScanStats.value,
+            folders: createdFolders,
+          };
+          const nextLabel = `${localRelLabel}\\${safeSubName}`;
+          await walkRemoteFolder(child.path, nextLocalDir, nextLabel, depth + 1);
+        } catch (err) {
+          skippedDirs += 1;
+          addLog("warning", `Não foi possível criar subpasta local '${safeSubName}': ${String(err)}`);
+        }
+      } else {
+        collectedFiles.push({
+          item: child,
+          localDestDirHandle: localDir,
+          localDisplayLabel: localRelLabel,
+        });
+        remoteScanStats.value = {
+          ...remoteScanStats.value,
+          files: collectedFiles.length,
+          bytes: remoteScanStats.value.bytes + (child.sizeBytes || 0),
+        };
+      }
+    }
+  };
+
+  try {
+    addLog("info", `Mapeando ${selected.length} item(ns) para cópia direta sem limite em '${baseDisplayPath}'...`);
+
+    for (const item of selected) {
+      if (controller.signal.aborted) {
+        throw new DOMException("Mapeamento cancelado", "AbortError");
+      }
+      if (item.type === "folder") {
+        const safeFolderName = sanitizeLocalEntryName(item.name);
+        const subHandle = await baseDestHandle.getDirectoryHandle(safeFolderName, { create: true });
+        createdFolders += 1;
+        remoteScanStats.value = {
+          ...remoteScanStats.value,
+          folders: createdFolders,
+        };
+        await walkRemoteFolder(item.path, subHandle, `${baseDisplayPath}\\${safeFolderName}`, 1);
+      } else {
+        collectedFiles.push({
+          item,
+          localDestDirHandle: baseDestHandle,
+          localDisplayLabel: baseDisplayPath,
+        });
+        remoteScanStats.value = {
+          ...remoteScanStats.value,
+          files: collectedFiles.length,
+          bytes: remoteScanStats.value.bytes + (item.sizeBytes || 0),
+        };
+      }
+    }
+
+    if (collectedFiles.length === 0) {
+      if (createdFolders > 0) {
+        addLog("success", `${createdFolders} pasta(s) vazia(s) replicada(s) em '${baseDisplayPath}'.`);
+        notifySuccess(`${createdFolders} pasta(s) vazia(s) criada(s) localmente.`);
+        if (localDirHandle.value) await refreshLocal();
+      } else {
+        addLog("warning", "Nenhum arquivo acessível foi encontrado na seleção.");
+        notifyWarning("Nenhum arquivo acessível foi encontrado na seleção.");
+      }
+      return;
+    }
+
+    const totalScannedBytes = collectedFiles.reduce((s, e) => s + (e.item.sizeBytes || 0), 0);
+    const batch: TransferJob[] = collectedFiles.map((entry) => {
+      const sz = entry.item.sizeBytes || 0;
+      return {
+        id: `job-${++jobSeq}`,
+        direction: "download",
+        kind: "file",
+        name: sanitizeLocalEntryName(entry.item.name),
+        destinationLabel: `← ${entry.localDisplayLabel}`,
+        status: "queued",
+        transferredBytes: 0,
+        totalBytes: sz,
+        speedLabel: "",
+        etaLabel: "",
+        bytesPerSec: 0,
+        error: "",
+        chunkSize: pickOptimalChunkSize(sz),
+        remoteSourcePath: entry.item.path,
+        localDestDirHandle: entry.localDestDirHandle,
+        localConflictPolicy: conflictPolicy,
+        isEmptyFile: sz === 0,
+      };
+    });
+
+    jobs.value.push(...batch);
+    addLog(
+      "success",
+      `Cópia direta sem limite iniciada: ${batch.length} arquivo(s) (${formatSize(totalScannedBytes)}) em ${createdFolders} pasta(s)` +
+        (skippedDirs > 0 ? ` • ${skippedDirs} atalho(s)/pasta(s) sem acesso ignorado(s).` : "."),
+    );
+    processDownloadQueue();
+  } catch (err) {
+    if (isDownloadAbortError(err) || controller.signal.aborted) {
+      addLog("warning", "Mapeamento da pasta remota cancelado pelo usuário.");
+      notifyWarning("Mapeamento cancelado.");
+    } else {
+      const msg = getFileBrowserErrorMessage(err, "Erro ao mapear pasta remota.");
+      addLog("error", `Erro no mapeamento remoto: ${msg}`);
+      notifyError(msg);
+    }
+  } finally {
+    remoteScanActive.value = false;
+    remoteScanAbortController = null;
   }
 }
 
@@ -2653,6 +3283,7 @@ async function handleReceiveFromRemote() {
 
   const hasFolders = selected.some((s) => s.type === "folder");
   let destDirHandle = localDirHandle.value;
+  let destDisplayPath = localDisplayPath.value;
 
   if (!destDirHandle && (hasFolders || selected.length > 1)) {
     const label = hasFolders
@@ -2664,292 +3295,618 @@ async function handleReceiveFromRemote() {
       const picked = await pickLocalDirectory();
       if (!picked) return;
       destDirHandle = picked;
+      destDisplayPath = localDisplayPath.value || picked.name;
     } else {
-      enqueueArchiveDownload(selected, null);
+      const zipName = deriveArchiveDownloadName(selected);
+      let prePickedHandle: FileSystemFileHandle | undefined;
+      if (canPickDownloadSaveFile()) {
+        try {
+          prePickedHandle = await pickDownloadSaveHandle(zipName);
+        } catch (err) {
+          if (isDownloadAbortError(err)) return;
+        }
+      }
+      enqueueArchiveDownload(selected, null, prePickedHandle);
       return;
     }
   }
 
-  // Check local conflicts if writing directly into an open local folder
-  if (destDirHandle && !hasFolders) {
+  // Single file without an open local folder: open native Save picker immediately
+  // inside the click gesture so multi-GB files stream directly to disk (zero RAM limit).
+  if (!destDirHandle && !hasFolders && selected.length === 1) {
+    const item = selected[0];
+    let prePickedHandle: FileSystemFileHandle | undefined;
+    if (canPickDownloadSaveFile()) {
+      try {
+        prePickedHandle = await pickDownloadSaveHandle(sanitizeLocalEntryName(item.name));
+      } catch (err) {
+        if (isDownloadAbortError(err)) return;
+      }
+    }
+    enqueueSingleDownload(item, null, prePickedHandle ? `← ${prePickedHandle.name}` : "← Downloads do navegador", "replace", prePickedHandle);
+    bottomTab.value = "queue";
+    processDownloadQueue();
+    return;
+  }
+
+  // Check local root collisions when writing directly into an open local folder
+  let conflictPolicy: "replace" | "skip" = "replace";
+  if (destDirHandle) {
     const collisions: string[] = [];
     for (const item of selected) {
+      const safeName = sanitizeLocalEntryName(item.name);
       try {
-        await destDirHandle.getFileHandle(item.name, { create: false });
+        if (item.type === "folder") {
+          await destDirHandle.getDirectoryHandle(safeName, { create: false });
+        } else {
+          await destDirHandle.getFileHandle(safeName, { create: false });
+        }
         collisions.push(item.name);
       } catch {
-        // does not exist
+        // does not exist yet
       }
     }
     if (collisions.length > 0) {
       const decision = await askConflict(
-        `Já existe(m) ${collisions.length} arquivo(s) com o mesmo nome em ${localDisplayPath.value}. O que deseja fazer?`,
+        `Já existe(m) ${collisions.length} item(ns) com o mesmo nome em ${destDisplayPath || destDirHandle.name}. O que deseja fazer com arquivos já existentes?`,
         collisions,
       );
       if (decision === "cancel") return;
-      if (decision === "skip") {
-        const skipSet = new Set(collisions.map((c) => c.toLowerCase()));
-        const remaining = selected.filter((s) => !skipSet.has(s.name.toLowerCase()));
-        if (remaining.length === 0) {
-          addLog("info", "Todos os arquivos já existiam localmente e foram pulados.");
-          return;
-        }
-        for (const item of remaining) {
-          enqueueSingleDownload(item, destDirHandle);
-        }
-        bottomTab.value = "queue";
-        void processDownloadQueue();
-        return;
-      }
+      conflictPolicy = decision;
     }
+  }
+
+  if (hasFolders && destDirHandle) {
+    // Unlimited direct Folder -> Folder streaming copy (TeamViewer behavior, bypasses 4 GB ZIP cap!)
+    await enqueueDirectFolderDownload(
+      selected,
+      destDirHandle,
+      destDisplayPath || destDirHandle.name,
+      conflictPolicy,
+    );
+    return;
   }
 
   if (hasFolders) {
-    enqueueArchiveDownload(selected, destDirHandle);
-  } else {
-    for (const item of selected) {
-      enqueueSingleDownload(item, destDirHandle);
-    }
-    bottomTab.value = "queue";
-    void processDownloadQueue();
+    enqueueArchiveDownload(selected, null);
+    return;
   }
+
+  const label = destDirHandle ? `← ${destDisplayPath || destDirHandle.name}` : "← Downloads do navegador";
+  const batch: TransferJob[] = [];
+  for (const item of selected) {
+    const sz = item.sizeBytes || 0;
+    batch.push({
+      id: `job-${++jobSeq}`,
+      direction: "download",
+      kind: "file",
+      name: sanitizeLocalEntryName(item.name),
+      destinationLabel: label,
+      status: "queued",
+      transferredBytes: 0,
+      totalBytes: sz,
+      speedLabel: "",
+      etaLabel: "",
+      bytesPerSec: 0,
+      error: "",
+      chunkSize: pickOptimalChunkSize(sz),
+      remoteSourcePath: item.path,
+      localDestDirHandle: destDirHandle,
+      localConflictPolicy: conflictPolicy,
+      isEmptyFile: sz === 0,
+    });
+  }
+  jobs.value.push(...batch);
+  bottomTab.value = "queue";
+  addLog("info", `${batch.length} arquivo(s) adicionado(s) à fila de recebimento (paralelo ${transferConcurrency.value}x).`);
+  processDownloadQueue();
 }
 
-function enqueueSingleDownload(item: FileBrowserItem, destDirHandle: LocalDirHandle | null) {
-  jobs.value.unshift({
+function enqueueSingleDownload(
+  item: FileBrowserItem,
+  destDirHandle: LocalDirHandle | null,
+  destLabelOverride?: string,
+  localConflictPolicy: "replace" | "skip" = "replace",
+  targetFileHandle?: FileSystemFileHandle,
+) {
+  const sz = item.sizeBytes || 0;
+  jobs.value.push({
     id: `job-${++jobSeq}`,
     direction: "download",
     kind: "file",
-    name: item.name,
-    destinationLabel: destDirHandle ? `← ${localDisplayPath.value}` : "← Downloads do navegador",
+    name: sanitizeLocalEntryName(item.name),
+    destinationLabel:
+      destLabelOverride || (destDirHandle ? `← ${localDisplayPath.value}` : "← Downloads do navegador"),
     status: "queued",
     transferredBytes: 0,
-    totalBytes: item.sizeBytes || 0,
+    totalBytes: sz,
     speedLabel: "",
+    etaLabel: "",
+    bytesPerSec: 0,
     error: "",
+    chunkSize: pickOptimalChunkSize(sz),
     remoteSourcePath: item.path,
     localDestDirHandle: destDirHandle,
+    targetFileHandle,
+    localConflictPolicy,
+    isEmptyFile: sz === 0,
   });
 }
 
-function enqueueArchiveDownload(items: FileBrowserItem[], destDirHandle: LocalDirHandle | null) {
+function enqueueArchiveDownload(
+  items: FileBrowserItem[],
+  destDirHandle: LocalDirHandle | null,
+  targetFileHandle?: FileSystemFileHandle,
+) {
   const zipName = deriveArchiveDownloadName(items);
-  jobs.value.unshift({
+  jobs.value.push({
     id: `job-${++jobSeq}`,
     direction: "download",
     kind: "archive",
     name: zipName,
-    destinationLabel: destDirHandle ? `← ${localDisplayPath.value}` : "← Downloads do navegador",
+    destinationLabel: targetFileHandle
+      ? `← ${targetFileHandle.name}`
+      : destDirHandle
+        ? `← ${localDisplayPath.value}`
+        : "← Downloads do navegador",
     status: "queued",
     transferredBytes: 0,
     totalBytes: 0,
     speedLabel: "",
+    etaLabel: "",
+    bytesPerSec: 0,
     error: "",
+    chunkSize: FILE_TRANSFER_MAX_CHUNK_SIZE,
     archivePaths: items.map((i) => i.path),
+    archiveSourceItems: items.slice(),
     localDestDirHandle: destDirHandle,
+    targetFileHandle,
   });
   bottomTab.value = "queue";
   addLog("info", `Arquivo compactado '${zipName}' adicionado à fila de recebimento.`);
-  void processDownloadQueue();
+  processDownloadQueue();
 }
 
-async function processDownloadQueue() {
-  if (downloadRunnerActive) return;
-  downloadRunnerActive = true;
-  let needsLocalRefresh = false;
+async function createEmptyLocalFile(
+  destDir: LocalDirHandle | null | undefined,
+  fileName: string,
+  existingHandle?: FileSystemFileHandle,
+): Promise<boolean> {
+  if (existingHandle) {
+    const writable = await existingHandle.createWritable();
+    await writable.close();
+    return true;
+  }
+  if (destDir) {
+    const fh = await destDir.getFileHandle(fileName, { create: true });
+    if (typeof fh.createWritable === "function") {
+      const w = await fh.createWritable();
+      await w.close();
+      return true;
+    }
+  }
+  return false;
+}
 
-  try {
-    while (true) {
-      const next = [...jobs.value].reverse().find((j) => j.direction === "download" && j.status === "queued");
-      if (!next) break;
-
-      const controller = new AbortController();
-      const intent: TransferAbortIntent = { mode: "cancel" };
-      abortControllers.set(next.id, controller);
-      abortIntents.set(next.id, intent);
-
-      next.status = "initializing";
-      next.startedAtMs = Date.now();
-      next.error = "";
-      addLog("info", `Recebendo '${next.name}'...`);
-
-      try {
-        let targetHandle: FileSystemFileHandle | undefined;
-        if (next.localDestDirHandle) {
-          targetHandle = (await next.localDestDirHandle.getFileHandle(next.name, {
-            create: true,
-          })) as unknown as FileSystemFileHandle;
-        }
-
-        const commonOpts = {
-          signal: controller.signal,
-          abortIntent: intent,
-          fileHandle: targetHandle,
-          onSession: (sid: string) => {
-            next.sessionId = sid;
-          },
-          onStatus: (st: "initializing" | "downloading" | "completing") => {
-            if (st === "downloading") next.status = "running";
-            else next.status = st;
-          },
-          onProgress: (p: { committedOffset: number; totalSize: number }) => {
-            next.status = "running";
-            next.transferredBytes = p.committedOffset || 0;
-            next.totalBytes = p.totalSize || next.totalBytes;
-            next.speedLabel = formatSpeed(next.transferredBytes, next.startedAtMs);
-          },
-        };
-
-        if (next.kind === "archive" && next.archivePaths?.length) {
-          const prepared = prepareArchivePaths(next.archivePaths);
-          for (const rep of prepared.replaced) {
-            addLog("info", `Atalho do Windows '${rep.from}' resolvido para pasta real '${rep.to}'.`);
-          }
-          let activePaths = prepared.paths;
-          let archiveDone = false;
-          const maxRetries = activePaths.length + 3;
-          let skippedPaths: string[] = [];
-
-          for (let attempt = 0; attempt < maxRetries && !archiveDone; attempt++) {
-            if (activePaths.length === 0) {
-              break;
-            }
-            try {
-              const res = await runArchiveDownloadTransfer(
-                props.agentId,
-                activePaths,
-                next.name,
-                commonOpts,
-              );
-              next.totalBytes = res.bytesWritten || next.totalBytes;
-              next.transferredBytes = next.totalBytes;
-              if (Array.isArray(res.warnings) && res.warnings.length > 0) {
-                addLog(
-                  "warning",
-                  `${res.warnings.length} aviso(s) durante '${next.name}': ${res.warnings.slice(0, 5).join(" | ")}${res.warnings.length > 5 ? " ..." : ""}`,
-                );
-              }
-              archiveDone = true;
-            } catch (archErr) {
-              if (isDownloadAbortError(archErr) || controller.signal.aborted) {
-                throw archErr;
-              }
-              const rawMsg = getFileBrowserErrorMessage(archErr, "");
-              const badSymlink = extractSymlinkPathFromError(rawMsg);
-              if (badSymlink) {
-                const resolvedTarget = resolveKnownWindowsJunction(badSymlink);
-                const badKey = isWindows.value
-                  ? badSymlink.replace(/\\+$/, "").toLowerCase()
-                  : badSymlink;
-                const filtered = activePaths.filter((p) => {
-                  const pKey = isWindows.value ? p.replace(/\\+$/, "").toLowerCase() : p;
-                  return pKey !== badKey;
-                });
-                if (resolvedTarget) {
-                  const targetKey = resolvedTarget.replace(/\\+$/, "").toLowerCase();
-                  const alreadyIn = filtered.some(
-                    (p) => p.replace(/\\+$/, "").toLowerCase() === targetKey,
-                  );
-                  if (!alreadyIn) filtered.push(resolvedTarget);
-                  addLog(
-                    "info",
-                    `Link simbólico '${badSymlink}' substituído pela pasta real '${resolvedTarget}'. Retentando...`,
-                  );
-                } else {
-                  skippedPaths.push(badSymlink);
-                  addLog(
-                    "warning",
-                    `Link simbólico/atalho ignorado na compactação: '${badSymlink}'. Continuando com os demais arquivos...`,
-                  );
-                }
-                if (filtered.length !== activePaths.length || resolvedTarget) {
-                  activePaths = filtered;
-                  continue;
-                }
-              }
-              throw archErr;
-            }
-          }
-
-          if (!archiveDone) {
-            if (skippedPaths.length > 0) {
-              // Fallback: browse inside unknown symlink folder and queue real files inside it
-              let queuedFallback = 0;
-              for (const sp of skippedPaths) {
-                try {
-                  const listing = await fetchAgentFiles(
-                    props.agentId,
-                    sp,
-                    1,
-                    FILE_BROWSER_DEFAULT_PAGE_SIZE,
-                    props.platform || "windows",
-                    "",
-                  );
-                  const items = mapApiItemsToFileBrowserItems(
-                    listing?.items ?? [],
-                    props.platform || "windows",
-                  );
-                  for (const subItem of items) {
-                    if (subItem.type === "file") {
-                      enqueueSingleDownload(subItem, next.localDestDirHandle ?? null);
-                      queuedFallback += 1;
-                    }
-                  }
-                } catch {
-                  // skip unreadable symlink target
-                }
-              }
-              if (queuedFallback > 0) {
-                next.status = "cancelled";
-                addLog(
-                  "warning",
-                  `Pasta de atalho detectada: ${queuedFallback} arquivo(s) real(is) enfileirado(s) individualmente.`,
-                );
-                continue;
-              }
-            }
-            throw new Error(
-              "Os itens selecionados são apenas atalhos/links simbólicos do Windows. Abra a pasta real de destino (ex.: C:\\Users\\Default ou C:\\ProgramData).",
-            );
-          }
-        } else if (next.remoteSourcePath) {
-          const res = await runFileDownloadTransfer(props.agentId, next.remoteSourcePath, commonOpts);
-          next.totalBytes = res.bytesWritten || next.totalBytes;
-          next.transferredBytes = next.totalBytes;
-        }
-
-        next.status = "completed";
-        next.speedLabel = "";
-        if (next.localDestDirHandle) needsLocalRefresh = true;
-        addLog("success", `Recebido com sucesso: '${next.name}' (${formatSize(next.totalBytes)})`);
-      } catch (err) {
-        if (isDownloadAbortError(err) || controller.signal.aborted) {
-          next.status = "cancelled";
-          addLog("warning", `Recebimento cancelado: '${next.name}'`);
-        } else {
-          next.status = "failed";
-          next.error = formatFriendlyTransferError(getFileBrowserErrorMessage(err, "Falha ao baixar arquivo."));
-          addLog("error", `Erro ao receber '${next.name}': ${next.error}`);
-          notifyError(`Erro ao receber ${next.name}: ${next.error}`);
-        }
-      } finally {
-        abortControllers.delete(next.id);
-        abortIntents.delete(next.id);
+function processDownloadQueue() {
+  while (activeDownloadWorkers < transferConcurrency.value) {
+    const next = jobs.value.find((j) => j.direction === "download" && j.status === "queued");
+    if (!next) break;
+    next.status = "initializing";
+    activeDownloadWorkers += 1;
+    void runDownloadWorker(next).finally(() => {
+      activeDownloadWorkers = Math.max(0, activeDownloadWorkers - 1);
+      if (activeDownloadWorkers === 0 && downloadNeedsLocalRefresh && localDirHandle.value) {
+        downloadNeedsLocalRefresh = false;
+        void refreshLocal();
       }
-    }
-  } finally {
-    downloadRunnerActive = false;
-    if (needsLocalRefresh && localDirHandle.value) {
-      await refreshLocal();
-    }
+      processDownloadQueue();
+    });
   }
 }
 
-// Job actions
-async function cancelJob(job: TransferJob) {
+async function runDownloadWorker(initialJob: TransferJob) {
+  let current: TransferJob | undefined = initialJob;
+  while (current) {
+    await executeDownloadJob(current);
+    if (activeDownloadWorkers > transferConcurrency.value) {
+      break;
+    }
+    current = jobs.value.find((j) => j.direction === "download" && j.status === "queued");
+    if (current) current.status = "initializing";
+  }
+}
+
+async function executeDownloadJob(job: TransferJob) {
+  const controller = new AbortController();
+  const intent: TransferAbortIntent = { mode: "cancel" };
+  abortControllers.set(job.id, controller);
+  abortIntents.set(job.id, intent);
+
+  job.startedAtMs = Date.now();
+  job.resumeBaseBytes = job.transferredBytes || 0;
+  job.error = "";
+  const chunkSize = job.chunkSize || pickOptimalChunkSize(job.totalBytes || 0);
+
+  try {
+    // Honor local "skip existing" policy for direct file copies (unless resuming an active session)
+    if (
+      job.kind === "file" &&
+      job.localConflictPolicy === "skip" &&
+      !job.sessionId &&
+      job.localDestDirHandle
+    ) {
+      let alreadyExists = false;
+      try {
+        await job.localDestDirHandle.getFileHandle(job.name, { create: false });
+        alreadyExists = true;
+      } catch {
+        alreadyExists = false;
+      }
+      if (alreadyExists) {
+        job.status = "completed";
+        job.transferredBytes = job.totalBytes;
+        job.speedLabel = "";
+        job.etaLabel = "";
+        job.bytesPerSec = 0;
+        addLog("info", `Arquivo já existe localmente (pulado): '${job.name}'`);
+        return;
+      }
+    }
+
+    // Fast path for 0-byte empty files (agent protocol requires >= 1 byte)
+    if (job.kind === "file" && job.isEmptyFile) {
+      const created = await createEmptyLocalFile(job.localDestDirHandle, job.name, job.targetFileHandle);
+      if (created) {
+        job.status = "completed";
+        job.transferredBytes = 0;
+        job.totalBytes = 0;
+        job.speedLabel = "";
+        job.etaLabel = "";
+        job.bytesPerSec = 0;
+        if (job.localDestDirHandle) downloadNeedsLocalRefresh = true;
+        addLog("success", `Arquivo vazio (0 B) criado localmente: '${job.name}'`);
+        return;
+      }
+    }
+
+    addLog(
+      "info",
+      `${job.sessionId ? "Retomando recebimento" : "Recebendo"} '${job.name}'${job.totalBytes > 0 ? ` (${formatSize(job.totalBytes)})` : ""}...`,
+    );
+
+    let targetHandle: FileSystemFileHandle | undefined = job.targetFileHandle;
+    if (!targetHandle && job.localDestDirHandle) {
+      targetHandle = (await job.localDestDirHandle.getFileHandle(job.name, {
+        create: true,
+      })) as unknown as FileSystemFileHandle;
+      job.targetFileHandle = targetHandle;
+    }
+
+    const commonOpts = {
+      signal: controller.signal,
+      abortIntent: intent,
+      chunkSize,
+      knownSessionId: job.sessionId,
+      fileHandle: targetHandle,
+      onSession: (sid: string) => {
+        job.sessionId = sid;
+      },
+      onStatus: (st: "initializing" | "downloading" | "completing") => {
+        if (st === "downloading") job.status = "running";
+        else job.status = st;
+      },
+      onProgress: (p: { committedOffset: number; totalSize: number }) => {
+        job.status = "running";
+        job.transferredBytes = p.committedOffset || 0;
+        job.totalBytes = p.totalSize || job.totalBytes;
+        const m = computeSpeedMetrics(
+          job.transferredBytes,
+          job.totalBytes,
+          job.startedAtMs,
+          job.resumeBaseBytes || 0,
+        );
+        job.bytesPerSec = m.bytesPerSec;
+        job.speedLabel = m.speedLabel;
+        job.etaLabel = m.etaLabel;
+      },
+    };
+
+    if (job.kind === "archive" && job.archivePaths?.length) {
+      const prepared = prepareArchivePaths(job.archivePaths);
+      for (const rep of prepared.replaced) {
+        addLog("info", `Atalho do Windows '${rep.from}' resolvido para pasta real '${rep.to}'.`);
+      }
+      let activePaths = prepared.paths;
+      let archiveDone = false;
+      const maxRetries = activePaths.length + 3;
+      let skippedPaths: string[] = [];
+
+      for (let attempt = 0; attempt < maxRetries && !archiveDone; attempt++) {
+        if (activePaths.length === 0) {
+          break;
+        }
+        try {
+          const res = await runArchiveDownloadTransfer(
+            props.agentId,
+            activePaths,
+            job.name,
+            commonOpts,
+          );
+          job.totalBytes = res.bytesWritten || job.totalBytes;
+          job.transferredBytes = job.totalBytes;
+          if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+            addLog(
+              "warning",
+              `${res.warnings.length} aviso(s) durante '${job.name}': ${res.warnings.slice(0, 5).join(" | ")}${res.warnings.length > 5 ? " ..." : ""}`,
+            );
+          }
+          archiveDone = true;
+        } catch (archErr) {
+          if (isDownloadAbortError(archErr) || controller.signal.aborted) {
+            throw archErr;
+          }
+          const rawMsg = getFileBrowserErrorMessage(archErr, "");
+          const badSymlink = extractSymlinkPathFromError(rawMsg);
+          if (badSymlink) {
+            const resolvedTarget = resolveKnownWindowsJunction(badSymlink);
+            const badKey = isWindows.value
+              ? badSymlink.replace(/\\+$/, "").toLowerCase()
+              : badSymlink;
+            const filtered = activePaths.filter((p) => {
+              const pKey = isWindows.value ? p.replace(/\\+$/, "").toLowerCase() : p;
+              return pKey !== badKey;
+            });
+            if (resolvedTarget) {
+              const targetKey = resolvedTarget.replace(/\\+$/, "").toLowerCase();
+              const alreadyIn = filtered.some(
+                (p) => p.replace(/\\+$/, "").toLowerCase() === targetKey,
+              );
+              if (!alreadyIn) filtered.push(resolvedTarget);
+              addLog(
+                "info",
+                `Link simbólico '${badSymlink}' substituído pela pasta real '${resolvedTarget}'. Retentando...`,
+              );
+            } else {
+              skippedPaths.push(badSymlink);
+              addLog(
+                "warning",
+                `Link simbólico/atalho ignorado na compactação: '${badSymlink}'. Continuando com os demais arquivos...`,
+              );
+            }
+            if (filtered.length !== activePaths.length || resolvedTarget) {
+              activePaths = filtered;
+              continue;
+            }
+          }
+          throw archErr;
+        }
+      }
+
+      if (!archiveDone) {
+        if (skippedPaths.length > 0) {
+          let queuedFallback = 0;
+          for (const sp of skippedPaths) {
+            try {
+              const listing = await fetchAgentFiles(
+                props.agentId,
+                sp,
+                1,
+                FILE_BROWSER_DEFAULT_PAGE_SIZE,
+                props.platform || "windows",
+                "",
+              );
+              const items = mapApiItemsToFileBrowserItems(
+                listing?.items ?? [],
+                props.platform || "windows",
+              );
+              for (const subItem of items) {
+                if (subItem.type === "file") {
+                  enqueueSingleDownload(subItem, job.localDestDirHandle ?? null);
+                  queuedFallback += 1;
+                }
+              }
+            } catch {
+              // skip unreadable symlink target
+            }
+          }
+          if (queuedFallback > 0) {
+            job.status = "cancelled";
+            addLog(
+              "warning",
+              `Pasta de atalho detectada: ${queuedFallback} arquivo(s) real(is) enfileirado(s) individualmente.`,
+            );
+            return;
+          }
+        }
+        throw new Error(
+          "Os itens selecionados são apenas atalhos/links simbólicos do Windows. Abra a pasta real de destino (ex.: C:\\Users\\Default ou C:\\ProgramData).",
+        );
+      }
+    } else if (job.remoteSourcePath) {
+      try {
+        const res = await runFileDownloadTransfer(props.agentId, job.remoteSourcePath, commonOpts);
+        job.totalBytes = res.bytesWritten || job.totalBytes;
+        job.transferredBytes = job.totalBytes;
+      } catch (dlErr) {
+        const rawMsg = getFileBrowserErrorMessage(dlErr, "");
+        if (/source file is empty|empty or invalid file/i.test(rawMsg)) {
+          const created = await createEmptyLocalFile(job.localDestDirHandle, job.name, targetHandle);
+          if (created) {
+            job.totalBytes = 0;
+            job.transferredBytes = 0;
+            addLog("info", `Arquivo vazio (0 B) criado localmente: '${job.name}'`);
+          } else {
+            throw dlErr;
+          }
+        } else {
+          throw dlErr;
+        }
+      }
+    }
+
+    job.status = "completed";
+    job.speedLabel = "";
+    job.etaLabel = "";
+    job.bytesPerSec = 0;
+    job.sessionId = undefined;
+    if (job.localDestDirHandle) downloadNeedsLocalRefresh = true;
+    addLog("success", `Recebido com sucesso: '${job.name}' (${formatSize(job.totalBytes)})`);
+  } catch (err) {
+    if (isDownloadAbortError(err) || controller.signal.aborted) {
+      if (intent.mode === "pause") {
+        job.status = "paused";
+        job.speedLabel = "";
+        job.etaLabel = "";
+        job.bytesPerSec = 0;
+        addLog("info", `Recebimento pausado: '${job.name}' (${formatSize(job.transferredBytes)} / ${formatSize(job.totalBytes)})`);
+      } else {
+        job.status = "cancelled";
+        job.speedLabel = "";
+        job.etaLabel = "";
+        job.bytesPerSec = 0;
+        job.sessionId = undefined;
+        addLog("warning", `Recebimento cancelado: '${job.name}'`);
+      }
+    } else {
+      job.status = "failed";
+      job.speedLabel = "";
+      job.etaLabel = "";
+      job.bytesPerSec = 0;
+      job.error = formatFriendlyTransferError(getFileBrowserErrorMessage(err, "Falha ao baixar arquivo."));
+      addLog("error", `Erro ao receber '${job.name}': ${job.error}`);
+      notifyError(`Erro ao receber ${job.name}: ${job.error}`);
+    }
+  } finally {
+    abortControllers.delete(job.id);
+    abortIntents.delete(job.id);
+  }
+}
+
+// Job actions (Pause / Resume / Retry / Cancel / Direct Copy fallback)
+function pauseJob(job: TransferJob) {
   if (job.status === "queued") {
+    job.status = "paused";
+    addLog("info", `Pausado na fila: '${job.name}'`);
+    return;
+  }
+  const intent = abortIntents.get(job.id);
+  if (intent) intent.mode = "pause";
+  abortControllers.get(job.id)?.abort();
+}
+
+function resumeJob(job: TransferJob) {
+  if (job.status !== "paused") return;
+  job.status = "queued";
+  job.error = "";
+  if (job.direction === "upload") processUploadQueue();
+  else processDownloadQueue();
+}
+
+function retryJob(job: TransferJob) {
+  if (job.status !== "failed" && job.status !== "cancelled") return;
+  if (job.status === "cancelled" || job.transferredBytes <= 0) {
+    job.sessionId = undefined;
+    job.transferredBytes = 0;
+  }
+  job.error = "";
+  job.speedLabel = "";
+  job.etaLabel = "";
+  job.bytesPerSec = 0;
+  job.status = "queued";
+  if (job.direction === "upload") processUploadQueue();
+  else processDownloadQueue();
+}
+
+function pauseAllActiveJobs() {
+  for (const job of jobs.value) {
+    if (job.status === "queued") {
+      job.status = "paused";
+    } else if (job.status === "running" || job.status === "initializing") {
+      pauseJob(job);
+    }
+  }
+  addLog("info", "Transferências pausadas.");
+}
+
+function resumeAllPausedJobs() {
+  let resumed = 0;
+  for (const job of jobs.value) {
+    if (job.status === "paused") {
+      job.status = "queued";
+      job.error = "";
+      resumed += 1;
+    }
+  }
+  if (resumed > 0) {
+    addLog("info", `${resumed} transferência(s) retomada(s).`);
+    processUploadQueue();
+    processDownloadQueue();
+  }
+}
+
+function retryAllFailedJobs() {
+  let retried = 0;
+  for (const job of jobs.value) {
+    if (job.status === "failed") {
+      if (job.transferredBytes <= 0) job.sessionId = undefined;
+      job.error = "";
+      job.status = "queued";
+      retried += 1;
+    }
+  }
+  if (retried > 0) {
+    addLog("info", `${retried} transferência(s) com erro recolocada(s) na fila.`);
+    processUploadQueue();
+    processDownloadQueue();
+  }
+}
+
+async function cancelAllPendingJobs() {
+  cancelRemoteScan();
+  const toCancel = jobs.value.filter(
+    (j) => isJobActive(j.status) || j.status === "queued" || j.status === "paused",
+  );
+  for (const job of toCancel) {
+    await cancelJob(job);
+  }
+}
+
+async function convertFailedArchiveToDirectCopy(job: TransferJob) {
+  if (!job.archiveSourceItems?.length) return;
+  let dirHandle = localDirHandle.value;
+  let displayPath = localDisplayPath.value;
+  if (!dirHandle) {
+    const picked = await pickLocalDirectory();
+    if (!picked) return;
+    dirHandle = picked;
+    displayPath = localDisplayPath.value || picked.name;
+  }
+  const sourceItems = job.archiveSourceItems.slice();
+  removeJob(job.id);
+  await enqueueDirectFolderDownload(sourceItems, dirHandle, displayPath || dirHandle.name, "replace");
+}
+
+async function cancelJob(job: TransferJob) {
+  if (job.status === "queued" || job.status === "paused") {
+    const sid = job.sessionId;
     job.status = "cancelled";
-    addLog("warning", `Cancelado na fila: '${job.name}'`);
+    job.sessionId = undefined;
+    job.speedLabel = "";
+    job.etaLabel = "";
+    job.bytesPerSec = 0;
+    addLog("warning", `Cancelado: '${job.name}'`);
+    if (sid) {
+      try {
+        if (job.direction === "upload") {
+          await cancelAgentFileUpload(props.agentId, sid, "user");
+        } else {
+          await cancelAgentFileDownload(props.agentId, sid, "user");
+        }
+      } catch {
+        // session already released
+      }
+    }
     return;
   }
   const intent = abortIntents.get(job.id);
@@ -2989,6 +3946,7 @@ watch(
 
 onBeforeUnmount(() => {
   stopDrag();
+  cancelRemoteScan();
   for (const [, intent] of abortIntents) {
     intent.mode = "cancel";
   }
@@ -3319,6 +4277,36 @@ onBeforeUnmount(() => {
 .tvft-bottom-tabs {
   height: 28px;
   border-bottom: 1px solid rgba(100, 116, 139, 0.2);
+  flex-shrink: 0;
+}
+
+.tvft-conc-box {
+  gap: 2px;
+  padding: 0 4px;
+}
+
+.tvft-conc-btn {
+  border: 1px solid rgba(100, 116, 139, 0.35);
+  background: transparent;
+  color: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0.72;
+}
+
+.tvft-conc-btn--active {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #ffffff;
+  opacity: 1;
+}
+
+.tvft-scan-banner {
+  background: rgba(2, 132, 199, 0.14);
+  border-bottom: 1px solid rgba(2, 132, 199, 0.3);
   flex-shrink: 0;
 }
 

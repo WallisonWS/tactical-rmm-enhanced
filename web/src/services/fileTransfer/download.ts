@@ -236,7 +236,7 @@ function rethrowSavePickerError(
   throw new Error(SAVE_PICKER_UNAVAILABLE_MESSAGE);
 }
 
-const DOWNLOAD_CHUNKS_IN_FLIGHT = 2;
+const DOWNLOAD_CHUNKS_IN_FLIGHT = 3;
 const DOWNLOAD_AHEAD_BACKOFF_CHUNKS = 4;
 
 interface StreamDownloadChunksParams {
@@ -247,6 +247,7 @@ interface StreamDownloadChunksParams {
   startOffset: number;
   sink: DownloadSink;
   hasher: Sha256Hasher;
+  usesMemoryBuffer?: boolean;
   signal?: AbortSignal;
   onProgress?: (progress: FileTransferProgress) => void;
   onRetrying?: (info: TransientRetryInfo) => void;
@@ -262,6 +263,7 @@ async function streamDownloadChunks(
     chunkSize,
     sink,
     hasher,
+    usesMemoryBuffer = false,
     signal,
     onProgress,
     onRetrying,
@@ -348,7 +350,10 @@ async function streamDownloadChunks(
       await writeDownloadChunkThenAck({
         chunk: chunkBuf,
         writeChunk: (buf) => sink.writeChunk(buf),
-        afterWrite: () => hashBytes(hasher, chunkBuf),
+        afterWrite: async () => {
+          await hasher.waitForCapacity?.();
+          hashBytes(hasher, chunkBuf, { transfer: !usesMemoryBuffer });
+        },
         ack: () =>
           withTransientRetry(
             () => ackAgentFileDownloadChunk(agentId, sessionId, newCommitted),
@@ -465,7 +470,7 @@ async function createDownloadSink(
     let persistKeys = [pathBytesKey];
     if (sessionBytesKey) persistKeys.push(sessionBytesKey);
 
-    if (queuedSessionId) {
+    if (queuedSessionId && stored && stored.committedOffset > 0) {
       resumeSessionId = queuedSessionId;
       const priorChunk =
         stored?.chunkSize ||
@@ -491,6 +496,17 @@ async function createDownloadSink(
       } catch (err) {
         rethrowSavePickerError(err, signal, abortIntent);
       }
+    } else if (queuedSessionId) {
+      resumeSessionId = queuedSessionId;
+      const priorChunk =
+        stored?.chunkSize ||
+        saved?.chunkSize ||
+        FILE_TRANSFER_DEFAULT_CHUNK_SIZE;
+      resumeOffset = alignResumeOffset(
+        stored?.committedOffset || 0,
+        priorChunk,
+      );
+      buffers = trimBuffersToOffset(stored?.buffers || [], resumeOffset);
     } else {
       // nothing to resume, so stored bytes are from an abandoned download
       if (stored) {
@@ -793,6 +809,7 @@ export async function runFileDownloadTransfer(
       startOffset: committedOffset,
       sink,
       hasher,
+      usesMemoryBuffer,
       signal,
       onProgress,
       onRetrying,
@@ -1060,6 +1077,7 @@ export async function runArchiveDownloadTransfer(
       startOffset: committedOffset,
       sink,
       hasher,
+      usesMemoryBuffer,
       signal,
       onProgress,
       onRetrying,

@@ -29,10 +29,10 @@ import (
 )
 
 const (
-	defaultArchiveMaxPaths     = 100
-	defaultArchiveMaxFiles     = 10_000
-	defaultArchiveMaxSizeBytes = int64(4 * 1024 * 1024 * 1024) // 4 GiB; ZIP64 when exceeded
-	defaultArchiveMaxDepth     = 32
+	defaultArchiveMaxPaths     = 500
+	defaultArchiveMaxFiles     = 100_000
+	defaultArchiveMaxSizeBytes = int64(100 * 1024 * 1024 * 1024) // 100 GiB; ZIP64 automatically enabled by archive/zip
+	defaultArchiveMaxDepth     = 64
 	// Prefix used for all temp archive files so a startup sweep can reclaim orphans.
 	archiveTempPrefix  = "trmm-archive-"
 	maxArchiveWarnings = 50

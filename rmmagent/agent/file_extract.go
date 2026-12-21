@@ -34,9 +34,9 @@ import (
 )
 
 const (
-	defaultExtractMaxFiles     = 10_000
-	defaultExtractMaxSizeBytes = int64(4 * 1024 * 1024 * 1024)
-	defaultExtractMaxDepth     = 32
+	defaultExtractMaxFiles     = 100_000
+	defaultExtractMaxSizeBytes = int64(100 * 1024 * 1024 * 1024)
+	defaultExtractMaxDepth     = 64
 	zipFlagEncrypted           = 0x1
 	extractJournalPrefix       = "trmm-extract-"
 	extractProgressHeartbeat   = 60 * time.Second

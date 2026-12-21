@@ -1,15 +1,19 @@
 import { sha256 } from "js-sha256";
 
 export type Sha256WorkerRequest =
-  | { type: "bytes"; bytes: ArrayBuffer | Uint8Array }
-  | { type: "blob"; blob: Blob; blockSize: number }
+  | { type: "bytes"; bytes: ArrayBuffer | Uint8Array; id?: number }
+  | { type: "blob"; blob: Blob; blockSize: number; id?: number }
   | { type: "hex" };
 
 export type Sha256WorkerResponse =
+  | { type: "ack"; id: number }
   | { type: "hex"; hex: string }
   | { type: "error"; message: string };
 
 const DEFAULT_HASH_BLOCK_SIZE = 8 * 1024 * 1024;
+// Keep at most 2 chunks queued in the worker so multi-GB / 100GB+ transfers on
+// fast LAN links never accumulate gigabytes of ArrayBuffers in browser RAM.
+const MAX_WORKER_IN_FLIGHT = 2;
 
 /**
  * Incremental SHA-256. Updates are queued and applied in call order; `hex()`
@@ -17,8 +21,9 @@ const DEFAULT_HASH_BLOCK_SIZE = 8 * 1024 * 1024;
  * multi-GB transfer does not block the UI, and on the main thread otherwise.
  */
 export interface Sha256Hasher {
-  update(bytes: ArrayBuffer | Uint8Array): void;
+  update(bytes: ArrayBuffer | Uint8Array, transfer?: boolean): void;
   updateBlob(blob: Blob, blockSize?: number): void;
+  waitForCapacity?(): Promise<void>;
   hex(): Promise<string>;
   dispose(): void;
 }
@@ -28,10 +33,18 @@ class WorkerSha256Hasher implements Sha256Hasher {
     resolve: (hex: string) => void;
     reject: (err: Error) => void;
   } | null = null;
+  private seq = 0;
+  private inFlight = 0;
+  private capacityWaiters: Array<() => void> = [];
 
   constructor(private worker: Worker | null) {
     worker!.onmessage = (event: MessageEvent<Sha256WorkerResponse>) => {
       const msg = event.data;
+      if (msg.type === "ack") {
+        this.inFlight = Math.max(0, this.inFlight - 1);
+        this.flushCapacityWaiters();
+        return;
+      }
       const pending = this.pending;
       this.pending = null;
       this.dispose();
@@ -47,17 +60,43 @@ class WorkerSha256Hasher implements Sha256Hasher {
     };
   }
 
-  private post(msg: Sha256WorkerRequest): void {
-    if (!this.worker) throw new Error("SHA-256 hasher already released");
-    this.worker.postMessage(msg);
+  private flushCapacityWaiters(): void {
+    while (this.inFlight < MAX_WORKER_IN_FLIGHT && this.capacityWaiters.length > 0) {
+      const resolve = this.capacityWaiters.shift();
+      resolve?.();
+    }
   }
 
-  update(bytes: ArrayBuffer | Uint8Array): void {
-    this.post({ type: "bytes", bytes });
+  private post(msg: Sha256WorkerRequest, transferList?: Transferable[]): void {
+    if (!this.worker) throw new Error("SHA-256 hasher already released");
+    if (transferList && transferList.length > 0) {
+      this.worker.postMessage(msg, transferList);
+    } else {
+      this.worker.postMessage(msg);
+    }
+  }
+
+  waitForCapacity(): Promise<void> {
+    if (!this.worker || this.inFlight < MAX_WORKER_IN_FLIGHT) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.capacityWaiters.push(resolve);
+    });
+  }
+
+  update(bytes: ArrayBuffer | Uint8Array, transfer = false): void {
+    const id = ++this.seq;
+    this.inFlight += 1;
+    const transferList =
+      transfer && bytes instanceof ArrayBuffer ? [bytes] : undefined;
+    this.post({ type: "bytes", bytes, id }, transferList);
   }
 
   updateBlob(blob: Blob, blockSize = DEFAULT_HASH_BLOCK_SIZE): void {
-    this.post({ type: "blob", blob, blockSize });
+    const id = ++this.seq;
+    this.inFlight += 1;
+    this.post({ type: "blob", blob, blockSize, id });
   }
 
   hex(): Promise<string> {
@@ -75,6 +114,10 @@ class WorkerSha256Hasher implements Sha256Hasher {
   dispose(): void {
     this.worker?.terminate();
     this.worker = null;
+    this.inFlight = 0;
+    while (this.capacityWaiters.length > 0) {
+      this.capacityWaiters.shift()?.();
+    }
   }
 }
 
@@ -96,6 +139,10 @@ class MainThreadSha256Hasher implements Sha256Hasher {
         this.hasher.update(new Uint8Array(await part.arrayBuffer()));
       }
     });
+  }
+
+  waitForCapacity(): Promise<void> {
+    return this.queue;
   }
 
   async hex(): Promise<string> {
@@ -144,6 +191,7 @@ export async function hashFilePrefix(
 export function hashBytes(
   hasher: Sha256Hasher,
   bytes: ArrayBuffer | Uint8Array,
+  options?: { transfer?: boolean },
 ): void {
-  hasher.update(bytes);
+  hasher.update(bytes, options?.transfer === true);
 }
